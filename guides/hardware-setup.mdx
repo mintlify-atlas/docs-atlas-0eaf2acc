@@ -1,0 +1,100 @@
+---
+title: "Connecting Bluetooth hardware to your HumanAPI prototype"
+description: "Configure the Arduino BT MAC address, PIN code, and RFCOMM channel in the Bluetooth plugin, and meet the BTstack system requirements."
+---
+
+HumanAPI prototypes communicate with physical hardware over Bluetooth using BTstack and a custom PhoneGap plugin (`Bluetooth.m`). The connection target — MAC address, PIN code, and RFCOMM channel — is compiled directly into the native plugin. This page explains each piece of configuration and how to adapt it for your hardware.
+
+## Supported hardware
+
+HumanAPI's Bluetooth plugin is designed for serial Bluetooth devices that communicate over RFCOMM. The ECG prototype is built around:
+
+<CardGroup cols={2}>
+  <Card title="Arduino BT" icon="microchip">
+    A Bluetooth-enabled Arduino board. The MAC address is hardcoded in `Bluetooth.m` and must match your specific board.
+  </Card>
+  <Card title="Polar heart rate transmitters" icon="heart-pulse">
+    Polar chest-strap transmitters that broadcast ECG and heart rate data over a Bluetooth serial connection.
+  </Card>
+</CardGroup>
+
+## BTstack requirement
+
+<Warning>
+BTstack bypasses the standard iOS Bluetooth stack entirely. Before launching any HumanAPI prototype, you **must** turn off Bluetooth in iOS System Settings. If you leave it on, BTstack fails at initialisation:
+
+```
+HCI Init failed - make sure you have turned off Bluetooth in the System Settings
+```
+
+The app will call `exit(1)` immediately after logging this message.
+</Warning>
+
+## Configuring the device MAC address
+
+The target device MAC address is hardcoded at the top of `Bluetooth.m`. The default value targets a specific Arduino BT board:
+
+```objc
+bd_addr_t addr = {0x00,0x07,0x80,0x90,0x50,0xC8};  // Arduino BT
+```
+
+To connect to a different device, replace the six hex bytes with your device's Bluetooth address. The bytes are in big-endian order, matching the standard `XX:XX:XX:XX:XX:XX` notation read left to right.
+
+After changing this value, rebuild the Xcode project and redeploy to your device.
+
+## PIN code pairing
+
+When the remote device requests a PIN code during pairing, the plugin automatically responds with `12345`:
+
+```objc
+case HCI_EVENT_PIN_CODE_REQUEST:
+    bt_flip_addr(event_addr, &packet[2]);
+    bt_send_cmd(&hci_pin_code_request_reply, &event_addr, 5, "12345");
+    NSLog(@"Please enter PIN 12345 on remote device\n");
+    break;
+```
+
+If your hardware uses a different PIN, change the string `"12345"` and the preceding length argument (`5`) to match.
+
+## RFCOMM channel configuration
+
+The plugin connects on RFCOMM channel 1, defined as a compile-time constant:
+
+```objc
+#define RFCOMM_CHANNEL_ID 1
+```
+
+The full connection sequence proceeds automatically once BTstack powers on:
+
+1. BTstack raises `BTSTACK_EVENT_STATE` with `HCI_STATE_WORKING` → the plugin sets the local device name and enables authentication.
+2. On `HCI_EVENT_COMMAND_COMPLETE` for `hci_write_authentication_enable` → the plugin opens an L2CAP channel to the target address on PSM `0x03` (RFCOMM).
+3. On `L2CAP_EVENT_CHANNEL_OPENED` → the plugin sends SABM on DLCI 0 to start the RFCOMM multiplexer.
+4. After the multiplexer handshake completes → the plugin opens RFCOMM channel `RFCOMM_CHANNEL_ID` and signals readiness.
+
+```objc
+// connect to RFCOMM device (PSM 0x03) at addr
+if ( COMMAND_COMPLETE_EVENT(packet, hci_write_authentication_enable) ) {
+    bt_send_cmd(&l2cap_create_channel, addr, 0x03);
+    NSLog(@"Turn on the Arduino BT\n");
+}
+```
+
+<Tip>
+The log message `RFCOMM up and running!` appears in the Xcode console when the full handshake completes and the channel is ready to receive serial data.
+</Tip>
+
+## How received data reaches JavaScript
+
+Once the RFCOMM channel is open, the plugin receives serial data as `BT_RFCOMM_UIH` packets. For each packet it:
+
+1. Iterates over the payload bytes and encodes them as a colon-delimited hex string (e.g. `"31:32:33:0d"`).
+2. Calls `setHexData('<hex string>')` in the UIWebView via `stringByEvaluatingJavaScriptFromString:`.
+
+```objc
+NSString * jsCallBack = nil;
+jsCallBack = [[NSString alloc] initWithFormat:@"setHexData('%s');", hex_dump];
+[viewer stringByEvaluatingJavaScriptFromString:jsCallBack];
+[jsCallBack release];
+```
+
+The global `setHexData` function in JavaScript receives this string and passes it to the HumanAPI parsing layer. See [Using the HumanAPI JavaScript API](/guides/javascript-api) for how the data is processed from there.

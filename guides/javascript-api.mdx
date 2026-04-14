@@ -1,0 +1,174 @@
+---
+title: "Using the HumanAPI JavaScript API to receive sensor data"
+description: "Parse incoming Bluetooth serial data, convert hex to ASCII, and subscribe to ECG packets using Dojo pub/sub in your HumanAPI prototype."
+---
+
+HumanAPI's JavaScript layer sits between the native Bluetooth plugin and your application code. The native layer delivers raw hex strings; the JavaScript API converts them to ASCII, assembles complete packets, and publishes them on a Dojo topic that any part of your app can subscribe to. This page covers the entry point, the parsing functions, the pub/sub pattern, and the packet format you receive.
+
+## Entry point: `setHexData`
+
+The native `Bluetooth.m` plugin calls `setHexData` in the UIWebView after each RFCOMM data packet. The function is declared globally so the native layer can invoke it by name:
+
+```javascript
+// Provide global setHexData for PhoneGap or other external layers
+setHexData = humanapi.ceg.bluetooth.setHexData;
+```
+
+You do not call `setHexData` yourself — it is the hook the native side uses to push data into JavaScript. Once assigned, any call to `setHexData(val)` from native code flows directly into the Bluetooth module.
+
+## Parsing hex packets: `humanapi.ceg.bluetooth.setHexData`
+
+`setHexData` receives a colon-delimited hex string (e.g. `"31:20:37:32:0d"`) and assembles it into complete ASCII packets bounded by the RFCOMM line-ending bytes `0a` (newline) and `0d` (carriage return).
+
+```javascript
+this.setHexData = function(val){
+    tmp = val.split(":");
+    for (var i=0, l=tmp.length; i<l; i++){
+        if (tmp[i] == "0d"){
+            // end of packet reached
+            packets.push(that.toAscii(packet.join("")));
+        }else if (tmp[i] == "0a"){
+            // new packet
+            packet = [];
+            console.log("new packet");
+        }else if(!running && tmp[i] != "0a" && tmp[i] != "0d"){
+            packet = [];
+            packet.push(tmp[i]);
+        }else{
+            // push on stack
+            packet.push(tmp[i]);
+        }
+        running = true;
+    }
+
+    // publish completed packets
+    var str;
+    while (packets.length){
+        str = packets.shift();
+        dojo.publish("packet/new", [str]);
+    }
+}
+```
+
+The function processes each byte token in order:
+
+- `0d` — marks the end of a packet; converts the accumulated bytes to ASCII and queues the result.
+- `0a` — marks the start of a new packet; resets the accumulation buffer.
+- Any other byte — appends the hex token to the current packet buffer.
+
+After iterating, any complete packets in the queue are published immediately via `dojo.publish`.
+
+## Hex-to-ASCII conversion: `humanapi.ceg.bluetooth.toAscii`
+
+`toAscii` converts a flat hex string (no colons) to a printable ASCII string. It maps each pair of hex digits to the corresponding character in the printable ASCII range (code points 32–126):
+
+```javascript
+this.toAscii = function(val) {
+    valueStr = val.toLowerCase();
+
+    var hex = "0123456789abcdef",
+        txt = "",
+        char1, char2, num1, num2,
+        value, valueInt, symbolIndex, ch;
+
+    for( i=0, l=valueStr.length; i<l; i=i+2 ){
+        char1 = valueStr.charAt(i);
+        if ( char1 == ':' ){
+            i++;
+            char1 = valueStr.charAt(i);
+        }
+        char2 = valueStr.charAt(i+1);
+        num1 = hex.indexOf(char1);
+        num2 = hex.indexOf(char2);
+        value = num1 << 4;
+        value = value | num2;
+
+        valueInt = parseInt(value);
+        symbolIndex = valueInt - 32;
+        ch = '?';
+        if ( symbolIndex >= 0 && value <= 126 ){
+            ch = symbols.charAt(symbolIndex)
+        }
+        txt += ch;
+    }
+    return txt;
+}
+```
+
+Characters outside the printable ASCII range (below 32 or above 126) are replaced with `?`.
+
+## Pub/sub pattern with Dojo
+
+HumanAPI uses Dojo's `dojo.publish` / `dojo.subscribe` for decoupled communication between the Bluetooth layer and application code.
+
+**Publishing** happens inside `setHexData` automatically:
+
+```javascript
+dojo.publish("packet/new", [str]);
+```
+
+**Subscribing** in your application code:
+
+```javascript
+dojo.subscribe("packet/new", function(msg) {
+    // msg is the full ASCII packet string
+    console.log(msg);
+});
+```
+
+The topic name is `"packet/new"`. The callback receives a single argument: the decoded ASCII packet string.
+
+## Packet format
+
+Each published packet is a whitespace-separated string of values. The ECG prototype (`base.js`) splits the packet and reads the fields in this order:
+
+```javascript
+dojo.subscribe("packet/new", function(msg){
+    msg = msg.replace(/\s+$/,""); // right-trim whitespace
+    var data = msg.split(" ");
+
+    _t.status    = data.shift(); // connection status
+    var cnt      = data.shift(); // current iteration count
+    var dataStatus = data.shift(); // 1 = valid data, other = invalid
+    var totalCnt = data.shift(); // total ECG iteration count
+    // data[0] is now the ECG value (heart rate)
+});
+```
+
+| Position | Variable | Description |
+|---|---|---|
+| 0 | `status` | Connection status; values below `1` indicate no signal |
+| 1 | `cnt` | Current packet iteration count |
+| 2 | `dataStatus` | Data validity flag; `1` means valid ECG data |
+| 3 | `totalCnt` | Total count of ECG iterations since connection |
+| 4 | `ecgValue` | The ECG/heart-rate reading to display or record |
+
+<Note>
+The application skips rendering if `data.length == 5 && data[4].length == 0` — this guards against header-only packets that arrive before real sensor data begins.
+</Note>
+
+## Putting it together
+
+Here is the minimal wiring you need in your own prototype to receive heart-rate data:
+
+```javascript
+dojo.require("humanapi.ceg.bluetooth");
+
+dojo.subscribe("packet/new", function(msg) {
+    msg = msg.replace(/\s+$/, "");
+    var data = msg.split(" ");
+
+    if (data.length < 5) { return; }
+
+    var status     = data[0];
+    var ecgValue   = data[4];
+
+    if (status >= 1) {
+        console.log("Heart rate:", ecgValue);
+    }
+});
+```
+
+<Tip>
+`setHexData` is assigned globally, so no explicit initialisation is required beyond loading `bluetooth.js` before `base.js` in your HTML. The Dojo `dojo.provide` / `dojo.require` calls handle module ordering automatically.
+</Tip>

@@ -1,0 +1,92 @@
+{
+  "projectType": "framework",
+  "projectName": "HumanAPI",
+  "projectDescription": "A framework for building mobile web apps (JavaScript, HTML, CSS) that connect to real-world hardware via Bluetooth, bridging the browser platform with physical devices.",
+  "theme": "luma",
+  "primaryColor": "#2563EB",
+  "lightColor": "#EFF6FF",
+  "darkColor": "#1E3A8A",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "architecture"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/browser-as-platform",
+              "concepts/bluetooth-communication",
+              "concepts/phonegap-integration"
+            ]
+          },
+          {
+            "group": "Building Prototypes",
+            "pages": [
+              "guides/setup",
+              "guides/creating-a-prototype",
+              "guides/hardware-setup",
+              "guides/javascript-api"
+            ]
+          },
+          {
+            "group": "Prototypes",
+            "pages": [
+              "prototypes/ecg",
+              "prototypes/tempinfo",
+              "prototypes/speedometer",
+              "prototypes/fridgeaid"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Bluetooth Plugin",
+            "pages": [
+              "reference/bluetooth-plugin",
+              "reference/packet-handler",
+              "reference/javascript-bridge"
+            ]
+          },
+          {
+            "group": "Build System",
+            "pages": [
+              "reference/makefile",
+              "reference/project-structure"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Browser-based mobile apps that connect to real hardware",
+    "Bluetooth connectivity via PhoneGap plugin (Objective-C/BTstack)",
+    "JavaScript API for receiving and processing Bluetooth data packets",
+    "Canvas-based real-time data visualization (ECG waveform rendering)",
+    "Local SQLite database storage for sensor readings",
+    "Geolocation tracking with Google Maps integration",
+    "Multiple hardware prototypes: ECG heart rate, temperature, speed, weight sensors",
+    "Build system using Make and shell scripts for PhoneGap project scaffolding"
+  ],
+  "publicApiSurface": [
+    "setHexData(val) — global JS callback invoked by native Bluetooth plugin with hex-encoded serial data",
+    "humanapi.ceg.bluetooth.setHexData(val) — parses Bluetooth RFCOMM packet hex data into ASCII messages",
+    "humanapi.ceg.bluetooth.toAscii(val) — converts hex string to ASCII text",
+    "humanapi.ceg() — main ECG application class (init, trainingTrigger, activateAdv, paintEcg, alarm)",
+    "Bluetooth PhoneGap plugin: initBlueTooth(UIWebView*) — initializes BTstack Bluetooth connection",
+    "packet_handler(packet_type, channel, packet, size) — native RFCOMM packet processing callback",
+    "make <prototype-name> — build a PhoneGap project for a given prototype (ecg, tempinfo, speedometer, fridgeaid)",
+    "make clean — remove all generated dev project directories"
+  ]
+}

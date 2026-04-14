@@ -1,0 +1,187 @@
+---
+title: "JavaScript Bluetooth bridge API and events reference"
+description: "Reference for the humanapi.ceg.bluetooth Dojo module: hex data entry point, packet parsing, ASCII conversion, and pub/sub integration."
+---
+
+The JavaScript bridge receives raw Bluetooth serial data from the native iOS layer and makes it available to your web application through a Dojo pub/sub channel. The native `packet_handler` encodes incoming bytes as a colon-separated hex string and calls the global `setHexData` function. The bridge parses that string into discrete packets, converts them to ASCII, and publishes each one to `"packet/new"`. Your application code subscribes to that topic to consume sensor readings or other serial output from your hardware device.
+
+## Module declaration
+
+The bridge is declared as a Dojo module and stored in the `humanapi.ceg.bluetooth` namespace:
+
+```javascript bluetooth.js
+dojo.provide("humanapi.ceg.bluetooth");
+
+humanapi.ceg.bluetooth = new function(){
+    // ...
+};
+```
+
+## Global entry point
+
+### `setHexData(val)`
+
+A global function alias that the native layer calls via `[webView stringByEvaluatingJavaScriptFromString:]`. It is a direct reference to `humanapi.ceg.bluetooth.setHexData`.
+
+```javascript
+// Assigned at module load time
+setHexData = humanapi.ceg.bluetooth.setHexData;
+```
+
+The native code invokes it as:
+
+```objc
+NSString * jsCallBack = [[NSString alloc] initWithFormat:@"setHexData('%s');", hex_dump];
+[viewer stringByEvaluatingJavaScriptFromString:jsCallBack];
+```
+
+<Note>
+  `setHexData` is a global variable, not a `var` declaration or property on `window`. It is available anywhere in the page after `bluetooth.js` loads.
+</Note>
+
+## `humanapi.ceg.bluetooth` namespace
+
+### `humanapi.ceg.bluetooth.setHexData(val)`
+
+Parses a colon-separated hex string from the native layer, assembles complete packets, and publishes each one to the `"packet/new"` Dojo topic.
+
+```javascript
+this.setHexData = function(val){
+    tmp = val.split(":");
+    for (var i=0, l=tmp.length; i<l; i++){
+        if (tmp[i] == "0d"){
+            // end of packet reached
+            packets.push(that.toAscii(packet.join("")));
+        }else if (tmp[i] == "0a"){
+            // new packet
+            packet = [];
+            console.log("new packet");
+        }else if(!running && tmp[i] != "0a" && tmp[i] != "0d"){
+            packet = [];
+            packet.push(tmp[i]);
+        }else{
+            // push on stack
+            packet.push(tmp[i]);
+        }
+        running = true;
+    }
+
+    var strMsg = "", ecgTmpData = [];
+    while (packets.length){
+        str = packets.shift();
+        console.log(str);
+        dojo.publish("packet/new", [str]);
+    }
+}
+```
+
+<ParamField path="val" type="string" required>
+  A colon-separated string of lowercase two-character hex bytes, for example `"0a:48:65:6c:6c:6f:0d"`. Produced by the native `packet_handler` from the raw RFCOMM UIH payload.
+</ParamField>
+
+#### Packet format
+
+Each call to `setHexData` may carry part of one or more serial packets. The function uses two sentinel byte values to delimit packet boundaries:
+
+| Hex value | Meaning |
+|-----------|---------|
+| `0a` | Start of a new packet — resets the `packet` accumulator array |
+| `0d` | End of packet — converts the accumulated bytes to ASCII and pushes the result to the `packets` queue |
+
+All other bytes are appended to the current `packet` array. On the very first call (before `running` is `true`), bytes before the first `0a` are discarded so partial initial data does not produce a malformed packet.
+
+#### Pub/sub output
+
+After draining the `packets` queue, the function publishes each completed ASCII string:
+
+```javascript
+dojo.publish("packet/new", [str]);
+```
+
+To receive packets in your application code:
+
+```javascript
+dojo.subscribe("packet/new", function(str) {
+    console.log("Received packet:", str);
+    // process str here
+});
+```
+
+---
+
+### `humanapi.ceg.bluetooth.toAscii(val)`
+
+Converts a concatenated hex string (no colons, or colons tolerated) into a printable ASCII string. Called internally by `setHexData` when a complete packet boundary is detected.
+
+```javascript
+this.toAscii = function(val) {
+    valueStr = val.toLowerCase();
+
+    var hex = "0123456789abcdef",
+        txt = "",
+        char1, char2,
+        num1, num2,
+        value, valueInt,
+        symbolIndex, ch;
+
+    for( i=0, l=valueStr.length; i<l; i=i+2 ){
+        char1 = valueStr.charAt(i);
+        if ( char1 == ':' ){
+            i++;
+            char1 = valueStr.charAt(i);
+        }
+        char2 = valueStr.charAt(i+1);
+        num1 = hex.indexOf(char1);
+        num2 = hex.indexOf(char2);
+        value = num1 << 4;
+        value = value | num2;
+
+        valueInt = parseInt(value);
+        symbolIndex = valueInt - 32;
+        ch = '?';
+        if ( symbolIndex >= 0 && value <= 126 ){
+            ch = symbols.charAt(symbolIndex);
+        }
+        txt += ch;
+    }
+    return txt;
+}
+```
+
+<ParamField path="val" type="string" required>
+  A hex string representing the packet payload bytes. Each pair of characters encodes one byte. Colon separators are skipped automatically. Bytes outside the printable ASCII range (32–126) are replaced with `?`.
+</ParamField>
+
+The function walks the string two characters at a time, looks up each nibble in the `"0123456789abcdef"` index string, reconstructs the byte value with a 4-bit left shift and OR, then maps it into the `symbols` lookup string anchored at ASCII 32 (space). Characters below 32 or above 126 produce `?`.
+
+#### Symbol table
+
+The `symbols` string used for lookup is built at module load time:
+
+```javascript
+var symbols = " !\"#$%&'()*+'-./0123456789:;<=>?@";
+var loAZ = "abcdefghijklmnopqrstuvwxyz";
+
+symbols += loAZ.toUpperCase();
+symbols += "[\\]^_`";
+symbols += loAZ;
+symbols += "{|}~";
+```
+
+This covers the full printable ASCII range from space (0x20) through tilde (0x7e).
+
+## Internal state
+
+The module maintains these private variables across calls to `setHexData`:
+
+| Variable | Type | Purpose |
+|----------|------|---------|
+| `cnt` | number | Unused counter (reserved) |
+| `tmp` | array | Scratch array for the current `val.split(":")` result |
+| `packets` | array | Queue of completed ASCII packet strings pending publication |
+| `packet` | array | Accumulator for the current in-progress packet bytes |
+| `running` | boolean | Set to `true` after the first call; suppresses discard logic for pre-`0a` bytes |
+
+<Tip>
+  Because `packets` is a module-level array, packets that arrive faster than your subscriber processes them queue up. If you see stale data, check that your `dojo.subscribe` handler runs quickly or drains the queue on each invocation.
+</Tip>

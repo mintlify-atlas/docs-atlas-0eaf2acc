@@ -1,0 +1,214 @@
+---
+title: "HumanAPI architecture and data flow"
+description: "How HumanAPI moves data from a Bluetooth hardware device through a native iOS plugin and the PhoneGap bridge into your JavaScript web app."
+---
+
+HumanAPI is built on three layers: physical hardware that streams serial data over Bluetooth, a native Objective-C plugin that manages the Bluetooth connection and decodes incoming packets, and a JavaScript web app that receives those packets and renders them in the browser. Understanding how data flows across these layers will help you extend HumanAPI to new hardware or build your own prototype from scratch.
+
+## The three layers
+
+```
+┌─────────────────────────────────────────────┐
+│           JavaScript web app (www/)          │
+│  setHexData("61:62:63:0d") → parse → render │
+│  HTML5 <canvas> / Dojo pub-sub              │
+└───────────────────┬─────────────────────────┘
+                    │  PhoneGap bridge
+                    │  stringByEvaluatingJavaScriptFromString
+┌───────────────────▼─────────────────────────┐
+│     Bluetooth.m  (PhoneGap plugin / BTstack) │
+│  L2CAP → RFCOMM handshake → UIH packets     │
+│  hex-encodes payload → calls setHexData()   │
+└───────────────────┬─────────────────────────┘
+                    │  Bluetooth RF
+┌───────────────────▼─────────────────────────┐
+│         Hardware (e.g. Arduino BT)           │
+│  bd_addr = {0x00,0x07,0x80,0x90,0x50,0xC8} │
+└─────────────────────────────────────────────┘
+```
+
+## Layer 1: hardware
+
+The hardware side is a Bluetooth Classic device — the reference implementation targets an Arduino BT with the hardcoded address `{0x00, 0x07, 0x80, 0x90, 0x50, 0xC8}`. The device exposes a serial port via RFCOMM channel 1 and streams raw bytes continuously once the connection is open.
+
+## Layer 2: native Bluetooth plugin
+
+The plugin lives in `prototypes/src/phonegap_plugins/Bluetooth.m`. It is a PhoneGap command class that uses BTstack directly to manage the full Bluetooth Classic connection lifecycle.
+
+### Connection setup
+
+When `initBlueTooth:` is called, the plugin initialises the BTstack run loop, opens the Bluetooth stack, registers `packet_handler` as the global callback, and powers the radio on:
+
+```objc
+- (void) initBlueTooth: (UIWebView*) webView
+{
+    run_loop_init(RUN_LOOP_COCOA);
+    if ( bt_open() ){
+        // show error alert — BTstack not accessible
+    } else {
+        bt_register_packet_handler(packet_handler);
+        bt_send_cmd(&btstack_set_power_mode, HCI_POWER_ON);
+    }
+    [BluetoothDelegate setWebView:webView];
+}
+```
+
+The plugin stores a reference to the `UIWebView` via `BluetoothDelegate` so it can inject JavaScript later.
+
+### RFCOMM handshake sequence
+
+`packet_handler` receives every HCI event and L2CAP data packet from BTstack. The plugin implements a full RFCOMM multiplexer negotiation manually:
+
+<Steps>
+  <Step title="HCI_STATE_WORKING">
+    BTstack is powered on. The plugin sets the local device name and enables authentication:
+
+    ```objc
+    bt_send_cmd(&hci_write_local_name, "BTstack-Test");
+    // then on COMMAND_COMPLETE:
+    bt_send_cmd(&hci_write_authentication_enable, 1);
+    ```
+  </Step>
+
+  <Step title="PIN code request">
+    When the Arduino BT requests pairing, the plugin automatically replies with PIN `"12345"`:
+
+    ```objc
+    case HCI_EVENT_PIN_CODE_REQUEST:
+        bt_flip_addr(event_addr, &packet[2]);
+        bt_send_cmd(&hci_pin_code_request_reply, &event_addr, 5, "12345");
+        break;
+    ```
+  </Step>
+
+  <Step title="L2CAP channel opened">
+    Once authentication is complete the plugin opens an L2CAP channel to PSM `0x03` (RFCOMM) and sends SABM on DLCI 0 to start the multiplexer:
+
+    ```objc
+    bt_send_cmd(&l2cap_create_channel, addr, 0x03);
+    // on L2CAP_EVENT_CHANNEL_OPENED:
+    _bt_rfcomm_send_sabm(source_cid, 1, 0);
+    ```
+  </Step>
+
+  <Step title="Parameter negotiation and channel open">
+    After receiving the UA acknowledgement for DLCI 0, the plugin sends a UIH Parameter Negotiation command (`PN_CMD`) with a max frame size of 100 bytes, then opens RFCOMM channel 1 with a second SABM:
+
+    ```objc
+    _bt_rfcomm_send_uih_pn_command(source_cid, 1, RFCOMM_CHANNEL_ID, 100);
+    // on PN_RSP:
+    _bt_rfcomm_send_sabm(source_cid, 1, 1);
+    ```
+  </Step>
+
+  <Step title="Modem status exchange">
+    Once channel 1 is acknowledged, the plugin sends an MSC command (`signals = 0x8d`: EA=1, RTC=1, RTR=1, DV=1) and responds to the hardware's own MSC command. When both MSC messages are exchanged, RFCOMM is fully operational.
+  </Step>
+</Steps>
+
+### Decoding incoming data packets
+
+When a `BT_RFCOMM_UIH` packet arrives on channel 1, the plugin extracts the payload bytes (starting at `&packet[3]`, length `size-4`) and hex-encodes them into a colon-separated string:
+
+```objc
+unsigned char *p = &packet[3];
+char hex_dump[32] = "";
+char delim[4] = ":";
+for(n=1; n<=size-4; n++) {
+    sprintf(buff, "%02x", *p);
+    strcat(hex_dump, buff);
+    if (n < size-4) strcat(hex_dump, delim);
+    p++;
+}
+```
+
+### Calling into JavaScript via the PhoneGap bridge
+
+The encoded hex string is injected into the `UIWebView` by building a JavaScript function call string and evaluating it directly:
+
+```objc
+NSString *jsCallBack = [[NSString alloc] initWithFormat:@"setHexData('%s');", hex_dump];
+[viewer stringByEvaluatingJavaScriptFromString:jsCallBack];
+[jsCallBack release];
+```
+
+This is the PhoneGap bridge in action: native Objective-C calls `stringByEvaluatingJavaScriptFromString:` on the embedded `UIWebView`, synchronously executing `setHexData(...)` in the JavaScript context.
+
+## Layer 3: JavaScript web app
+
+The web app lives in `prototypes/src/<prototype>/www/`. For the ECG prototype, `js/bluetooth.js` exports the global `setHexData` function that the native plugin calls:
+
+```javascript
+// Global entry point called by the native Bluetooth plugin
+setHexData = humanapi.ceg.bluetooth.setHexData;
+```
+
+### Parsing the hex payload
+
+`setHexData` splits the colon-delimited hex string into individual byte tokens and assembles them into packets delimited by `0x0a` (newline) and `0x0d` (carriage return):
+
+```javascript
+this.setHexData = function(val) {
+    tmp = val.split(":");
+    for (var i=0, l=tmp.length; i<l; i++) {
+        if (tmp[i] == "0d") {
+            // end of packet — convert accumulated bytes to ASCII and publish
+            packets.push(that.toAscii(packet.join("")));
+        } else if (tmp[i] == "0a") {
+            // start of new packet
+            packet = [];
+        } else {
+            packet.push(tmp[i]);
+        }
+        running = true;
+    }
+
+    while (packets.length) {
+        str = packets.shift();
+        dojo.publish("packet/new", [str]);
+    }
+}
+```
+
+Complete packets are published on the Dojo topic `"packet/new"`, decoupling the Bluetooth layer from the UI layer. Any subscriber — the ECG canvas renderer, a heart-rate display, a data logger — can listen for new packets without knowing anything about the Bluetooth connection.
+
+### Canvas rendering
+
+The ECG prototype renders the waveform on an HTML5 `<canvas>` element declared in `index.html`:
+
+```html
+<canvas id="ecg"></canvas>
+```
+
+A subscriber to `"packet/new"` reads the ASCII-decoded ECG values and draws them on this canvas. The heart-rate value is shown in a `<div class="heartRate">` and the connection state is indicated by an icon that toggles the `disabled` CSS class.
+
+<Note>
+  The hex-to-ASCII conversion in `toAscii()` covers printable ASCII characters (decimal 32–126). Hardware packets that contain bytes outside this range are represented as `?` in the decoded string.
+</Note>
+
+## Flow summary
+
+```
+Arduino BT
+  │  raw serial bytes over RFCOMM channel 1
+  ▼
+packet_handler() in Bluetooth.m
+  │  extracts payload from BT_RFCOMM_UIH packet
+  │  encodes as "61:62:63:0d" hex string
+  ▼
+stringByEvaluatingJavaScriptFromString:
+  │  PhoneGap UIWebView bridge
+  ▼
+setHexData("61:62:63:0d") in bluetooth.js
+  │  splits, reassembles, decodes to ASCII
+  │  dojo.publish("packet/new", [str])
+  ▼
+UI subscribers
+  │  canvas drawing, heart-rate display, data logging
+  ▼
+<canvas id="ecg"> / <div class="heartRate">
+```
+
+<Tip>
+  Because `setHexData` is a plain global function, you can test your JavaScript parsing logic entirely in a browser — no device required. Pass a mock hex string and verify that `dojo.publish` fires with the correct decoded packet.
+</Tip>

@@ -1,0 +1,54 @@
+---
+title: "Speedometer prototype for mobile vehicles"
+description: "Build a PhoneGap mobile app that reads speed from a Bluetooth sensor and shows your current velocity — designed for cyclists and bike-mounted devices."
+---
+
+The Speedometer prototype is a PhoneGap mobile web app that reads speed data from a Bluetooth sensor attached to a moving vehicle and displays the current velocity on screen. It is aimed at cyclists who want a phone-based bike computer, and it demonstrates how to feed continuously updating numeric sensor data into a HumanAPI mobile UI.
+
+## Build the app
+
+Run the following command from the root of the HumanAPI repository to build and package the Speedometer prototype:
+
+```bash
+make speedometer
+```
+
+## What Speedometer does
+
+<CardGroup cols={2}>
+  <Card title="Read speed over Bluetooth" icon="bluetooth">
+    Pairs with a Bluetooth speed sensor mounted on a bike or other mobile vehicle and receives velocity measurements over a serial Bluetooth profile.
+  </Card>
+  <Card title="Display current speed" icon="gauge">
+    Shows the live speed value in the mobile web UI, updating on every Bluetooth packet so you always see your current velocity at a glance.
+  </Card>
+</CardGroup>
+
+## Intended use case
+
+The prototype targets cyclists. A small Bluetooth speed sensor attaches to a wheel or the bike frame, and the rider mounts their phone on the handlebars. The PhoneGap app renders the speed full-screen in the mobile browser, acting as a lightweight bike computer without requiring a dedicated device.
+
+<Note>
+The app depends on the native Bluetooth plugin provided by the PhoneGap build environment. The sensor must broadcast speed data over a Bluetooth serial profile in a format compatible with the `setHexData` entry point used across all HumanAPI prototypes.
+</Note>
+
+## Extending the Speedometer
+
+<Steps>
+  <Step title="Add average and maximum speed">
+    Keep a running total and a sample count as data arrives, then compute `avgSpeed = total / count`. Track `maxSpeed` by comparing each new value to the stored maximum — the same pattern `paintEcg()` uses for heart rate in the ECG prototype.
+  </Step>
+  <Step title="Log rides to a local database">
+    Open a Web SQL database with `openDatabase()` and insert a row when each ride ends, storing start time, stop time, average speed, and maximum speed. See the `CegData` schema in the ECG prototype for a reference table structure.
+  </Step>
+  <Step title="Draw a speed history chart">
+    Accumulate speed samples in an array and render a rolling line chart on an HTML5 canvas using the same draw loop pattern from `paintEcg()` in `base.js`.
+  </Step>
+  <Step title="Combine with GPS tracking">
+    Use `navigator.geolocation.watchPosition()` to record latitude and longitude alongside each speed sample, then display the ride route on a Google Maps embed — exactly as the ECG prototype does in its Details view.
+  </Step>
+</Steps>
+
+<Tip>
+Reuse `bluetooth.js` from the ECG prototype unchanged. The hex-to-ASCII packet reassembly and the `dojo.publish("packet/new", ...)` publish step are sensor-agnostic; you only need to change how the subscriber in your app interprets the parsed packet fields.
+</Tip>

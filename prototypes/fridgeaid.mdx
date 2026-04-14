@@ -1,0 +1,64 @@
+---
+title: "FridgeAid inventory tracking prototype"
+description: "Build a PhoneGap mobile app that uses a Bluetooth weight sensor to tell you how many bottles remain in a crate, so you never run out unexpectedly."
+---
+
+The FridgeAid prototype is a PhoneGap mobile web app that connects to a Bluetooth weight sensor placed under a drinks crate and tells you how many bottles you have left. It translates a raw weight reading into a bottle count, giving you a simple inventory display without any manual tracking. It is one of the HumanAPI reference prototypes and shows how to map continuous sensor data to a discrete, human-readable value.
+
+## Build the app
+
+Run the following command from the root of the HumanAPI repository to build and package the FridgeAid prototype:
+
+```bash
+make fridgeaid
+```
+
+## What FridgeAid does
+
+<CardGroup cols={2}>
+  <Card title="Read weight over Bluetooth" icon="bluetooth">
+    Pairs with a Bluetooth weight sensor positioned under a drinks crate and receives the total weight as packets arrive over a serial Bluetooth profile.
+  </Card>
+  <Card title="Display bottle count" icon="package">
+    Converts the raw weight into a bottle count and shows you how many bottles remain in the crate, updating in real time as bottles are added or removed.
+  </Card>
+</CardGroup>
+
+## Weight-to-count concept
+
+FridgeAid does not track individual bottles directly. Instead it measures the total weight of the crate and divides by the known weight of a single full bottle to derive the count.
+
+```
+bottleCount = floor(totalWeight / weightPerBottle)
+```
+
+You configure the weight of one bottle for your specific drink type. As bottles are removed and the crate gets lighter, the displayed count decreases automatically.
+
+<Note>
+The accuracy of the count depends on the consistency of your bottles. It works best with uniform bottles of the same size and fill level. Mixed bottle types in the same crate will produce unreliable counts.
+</Note>
+
+## Extending FridgeAid
+
+<Steps>
+  <Step title="Support multiple crate sizes">
+    Add a configuration UI that lets you set the total crate capacity (for example, 20-bottle or 24-bottle crates). Display the count as both an absolute number and a percentage of the full crate.
+  </Step>
+  <Step title="Add a low-stock alert">
+    Define a threshold (for example, 3 bottles remaining) and call an `alarm()` function when the count drops to or below that value — the same approach used in the ECG prototype's `paintEcg()` function.
+  </Step>
+  <Step title="Log consumption over time">
+    Open a Web SQL database with `openDatabase()` and record a timestamped entry whenever the bottle count changes. Use these records to show a consumption chart or to predict when you will run out based on your usage rate.
+  </Step>
+  <Step title="Support different drink types">
+    Extend the configuration to store the per-bottle weight for several drink types (beer, wine, water, and so on) and let the user switch between profiles so the count calculation stays accurate for any crate.
+  </Step>
+</Steps>
+
+<Tip>
+The Bluetooth data pipeline is identical across all HumanAPI prototypes. Copy `bluetooth.js` from the ECG prototype to get hex packet reassembly and the `dojo.publish("packet/new", ...)` publish step for free, then write a subscriber that reads the weight value from the parsed packet and runs the count calculation.
+</Tip>
+
+<Warning>
+Web SQL (`openDatabase`) is deprecated in modern browsers but remains available in WebKit-based runtimes, including the PhoneGap/Cordova web view used by all HumanAPI prototypes. If you port FridgeAid to a standard browser environment, replace the database layer with IndexedDB or a server-side store.
+</Warning>

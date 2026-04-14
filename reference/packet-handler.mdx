@@ -1,0 +1,385 @@
+---
+title: "BTstack RFCOMM packet_handler C callback reference"
+description: "Reference for the packet_handler C function: all packet types, HCI events, RFCOMM frame constants, helper functions, and credit-based flow control."
+---
+
+The `packet_handler` function is the central dispatch point for all Bluetooth communication in HumanAPI. BTstack calls it with every HCI event and L2CAP data packet after you register it with `bt_register_packet_handler`. The function manages the complete RFCOMM connection negotiation sequence and, once a channel is open, decodes incoming serial data and forwards it to the JavaScript layer via the `UIWebView`.
+
+## RFCOMM frame type constants
+
+The handler uses the following constants to identify and construct RFCOMM frames. They correspond to the control field values defined in the RFCOMM specification (TS 07.10):
+
+```objc
+// Control field values      bit no.       1 2 3 4 5   6 7 8
+#define BT_RFCOMM_SABM       0x3F       // 1 1 1 1 P/F 1 0 0
+#define BT_RFCOMM_UA         0x73       // 1 1 0 0 P/F 1 1 0
+#define BT_RFCOMM_DM         0x0F       // 1 1 1 1 P/F 0 0 0
+#define BT_RFCOMM_DM_PF      0x1F
+#define BT_RFCOMM_DISC       0x53       // 1 1 0 0 P/F 0 1 1
+#define BT_RFCOMM_UIH        0xEF       // 1 1 1 1 P/F 1 1 1
+#define BT_RFCOMM_UIH_PF     0xFF
+```
+
+### Multiplexer message types
+
+These constants identify the type of multiplexer command carried inside UIH frames on DLCI 0:
+
+```objc
+#define BT_RFCOMM_PN_CMD     0x83   // Parameter Negotiation command
+#define BT_RFCOMM_PN_RSP     0x81   // Parameter Negotiation response
+#define BT_RFCOMM_MSC_CMD    0xE3   // Modem Status Command
+#define BT_RFCOMM_MSC_RSP    0xE1   // Modem Status Response
+#define BT_RFCOMM_TEST_CMD   0x23
+#define BT_RFCOMM_TEST_RSP   0x21
+#define BT_RFCOMM_FCON_CMD   0xA3
+#define BT_RFCOMM_FCON_RSP   0xA1
+#define BT_RFCOMM_FCOFF_CMD  0x63
+#define BT_RFCOMM_FCOFF_RSP  0x61
+#define BT_RFCOMM_RPN_CMD    0x93
+#define BT_RFCOMM_RPN_RSP    0x91
+#define BT_RFCOMM_RLS_CMD    0x53
+#define BT_RFCOMM_RLS_RSP    0x51
+#define BT_RFCOMM_NSC_RSP    0x11
+```
+
+### FCS calculation constants
+
+```objc
+#define BT_RFCOMM_CODE_WORD         0xE0 // polynomial x8+x2+x1+1
+#define BT_RFCOMM_CRC_CHECK_LEN     3
+#define BT_RFCOMM_UIHCRC_CHECK_LEN  2
+```
+
+UIH frames calculate the FCS over address and control only (2 bytes). All other frame types include the length field (3 bytes).
+
+## Packet types handled
+
+The top-level `switch` in `packet_handler` dispatches on `packet_type`:
+
+<AccordionGroup>
+  <Accordion title="L2CAP_DATA_PACKET — incoming RFCOMM data">
+    Raw bytes from the L2CAP channel. The handler inspects `packet[0]` (address) and `packet[1]` (control) to identify the RFCOMM frame type and routes to the appropriate negotiation step or data delivery path.
+  </Accordion>
+  <Accordion title="HCI_EVENT_PACKET — controller events">
+    Events from the HCI layer. The handler reads `packet[0]` for the event code and dispatches to the sub-switch documented in the next section.
+  </Accordion>
+</AccordionGroup>
+
+## HCI events handled
+
+### `BTSTACK_EVENT_POWERON_FAILED`
+
+The HCI controller failed to initialize. The handler logs an error and calls `exit(1)`.
+
+```objc
+case BTSTACK_EVENT_POWERON_FAILED:
+    printf("HCI Init failed - make sure you have turned off Bluetooth in the System Settings\n");
+    exit(1);
+    break;
+```
+
+<Warning>
+  This event calls `exit(1)`, which terminates the application immediately. Ensure the iOS system Bluetooth is disabled before initializing BTstack to avoid this condition.
+</Warning>
+
+### `BTSTACK_EVENT_STATE`
+
+Fires when the BTstack power state changes. When `packet[2] == HCI_STATE_WORKING`, the handler writes the local Bluetooth name:
+
+```objc
+case BTSTACK_EVENT_STATE:
+    if (packet[2] == HCI_STATE_WORKING) {
+        bt_send_cmd(&hci_write_local_name, "BTstack-Test");
+    }
+    break;
+```
+
+### `HCI_EVENT_PIN_CODE_REQUEST`
+
+The remote device has requested a PIN. The handler automatically replies with PIN `12345`:
+
+```objc
+case HCI_EVENT_PIN_CODE_REQUEST:
+    bt_flip_addr(event_addr, &packet[2]);
+    bt_send_cmd(&hci_pin_code_request_reply, &event_addr, 5, "12345");
+    break;
+```
+
+<Note>
+  The PIN `12345` is hardcoded. If your hardware device uses a different PIN, update this value in `Bluetooth.m`.
+</Note>
+
+### `L2CAP_EVENT_CHANNEL_OPENED`
+
+An L2CAP channel to the remote device has been established. The handler reads the PSM, source CID, and connection handle from the event packet, then sends the first SABM frame on DLCI 0 to start the RFCOMM multiplexer:
+
+```objc
+case L2CAP_EVENT_CHANNEL_OPENED:
+    bt_flip_addr(event_addr, &packet[3]);
+    uint16_t psm = READ_BT_16(packet, 11);
+    source_cid = READ_BT_16(packet, 13);
+    con_handle = READ_BT_16(packet, 9);
+    if (packet[2] == 0) {
+        _bt_rfcomm_send_sabm(source_cid, 1, 0);
+    } else {
+        exit(1);
+    }
+    break;
+```
+
+If `packet[2]` is non-zero, the L2CAP connection failed and the application exits.
+
+### `HCI_EVENT_DISCONNECTION_COMPLETE`
+
+The baseband connection was closed. The handler calls `exit(0)`:
+
+```objc
+case HCI_EVENT_DISCONNECTION_COMPLETE:
+    printf("Basebank connection closed, exit.\n");
+    exit(0);
+    break;
+```
+
+### `HCI_EVENT_COMMAND_COMPLETE`
+
+Fires after a BTstack command finishes. The handler uses `COMMAND_COMPLETE_EVENT` to chain two steps:
+
+1. After `hci_write_local_name` completes → sends `hci_write_authentication_enable` with value `1` (authentication on).
+2. After `hci_write_authentication_enable` completes → sends `l2cap_create_channel` to connect to PSM `0x03` (RFCOMM) on the target device.
+
+```objc
+case HCI_EVENT_COMMAND_COMPLETE:
+    if ( COMMAND_COMPLETE_EVENT(packet, hci_write_local_name) ) {
+        bt_send_cmd(&hci_write_authentication_enable, 1);
+    }
+    if ( COMMAND_COMPLETE_EVENT(packet, hci_write_authentication_enable) ) {
+        bt_send_cmd(&l2cap_create_channel, addr, 0x03);
+    }
+    break;
+```
+
+The target device address is hardcoded as `{0x00,0x07,0x80,0x90,0x50,0xC8}` (Arduino BT) in `Bluetooth.m`.
+
+## RFCOMM connection negotiation sequence
+
+Once the L2CAP channel opens, the handler drives the RFCOMM multiplexer bring-up automatically:
+
+<Steps>
+  <Step title="Send SABM on DLCI 0">
+    `_bt_rfcomm_send_sabm(source_cid, 1, 0)` — opens the RFCOMM multiplexer channel.
+  </Step>
+  <Step title="Receive UA for DLCI 0">
+    The remote device acknowledges with an Unnumbered Acknowledgement (`BT_RFCOMM_UA`) on address `0x03`. The handler sends a UIH Parameter Negotiation command for the data channel.
+  </Step>
+  <Step title="Send UIH PN command">
+    `_bt_rfcomm_send_uih_pn_command(source_cid, 1, RFCOMM_CHANNEL_ID, 100)` — negotiates the maximum frame size (100 bytes) for channel 1.
+  </Step>
+  <Step title="Receive UIH PN response">
+    The remote device responds with `BT_RFCOMM_PN_RSP` in a 14-byte UIH frame. The handler sends SABM on the data channel.
+  </Step>
+  <Step title="Send SABM on DLCI 1">
+    `_bt_rfcomm_send_sabm(source_cid, 1, 1)` — opens the data channel.
+  </Step>
+  <Step title="Receive UA for DLCI 1">
+    The remote device acknowledges channel 1. The handler sends the MSC command signalling readiness.
+  </Step>
+  <Step title="Send MSC command">
+    `_bt_rfcomm_send_uih_msc_cmd(source_cid, 1, 1, 0x8d)` — modem status signals: EA=1, FC=0, RTC=1, RTR=1, IC=0, DV=1.
+  </Step>
+  <Step title="Exchange MSC and send initial credits">
+    After both `msc_resp_send` and `msc_resp_received` are set, the handler sends `0x30` credits and logs "RFCOMM up and running!".
+  </Step>
+</Steps>
+
+## Credit-based flow control
+
+The handler tracks consumed credits in the `credits_used` counter. When `credits_used` exceeds 40, or after the MSC exchange completes, it sends a `BT_RFCOMM_UIH_PF` frame carrying `0x30` new credits:
+
+```objc
+if (credits_used > 40 ) {
+    send_credits_packet = 1;
+    credits_used = 0;
+}
+
+if (send_credits_packet) {
+    uint8_t initiator = 1;
+    uint8_t address = (1 << 0) | (initiator << 1) | (initiator << 1) | (RFCOMM_CHANNEL_ID << 3);
+    rfcomm_send_packet(source_cid, address, BT_RFCOMM_UIH_PF, 0x30, NULL, 0);
+}
+```
+
+## Data delivery to JavaScript
+
+When a `BT_RFCOMM_UIH` frame arrives on the data channel (DLCI 1, address `((RFCOMM_CHANNEL_ID<<3)|1)`), the handler converts the payload bytes to a colon-separated hex string and calls `setHexData` in the web view:
+
+```objc
+NSString * jsCallBack = [[NSString alloc] initWithFormat:@"setHexData('%s');", hex_dump];
+[viewer stringByEvaluatingJavaScriptFromString:jsCallBack];
+```
+
+The `UIWebView` reference is retrieved from `BluetoothDelegate` because `packet_handler` is a C function without access to Objective-C instance variables.
+
+## Helper functions
+
+### `rfcomm_send_packet`
+
+Assembles and transmits a complete RFCOMM frame over L2CAP.
+
+```objc
+void rfcomm_send_packet(
+    uint16_t source_cid,
+    uint8_t  address,
+    uint8_t  control,
+    uint8_t  credits,
+    uint8_t  *data,
+    uint16_t len
+);
+```
+
+<ParamField path="source_cid" type="uint16_t" required>
+  The L2CAP source channel identifier obtained from `L2CAP_EVENT_CHANNEL_OPENED`.
+</ParamField>
+
+<ParamField path="address" type="uint8_t" required>
+  The RFCOMM address byte, encoding the DLCI, initiator bit, and EA bit.
+</ParamField>
+
+<ParamField path="control" type="uint8_t" required>
+  The RFCOMM control field. Use one of the `BT_RFCOMM_*` constants.
+</ParamField>
+
+<ParamField path="credits" type="uint8_t" required>
+  Number of credits to grant. Only used when `control == BT_RFCOMM_UIH_PF`. Pass `0` for all other frame types.
+</ParamField>
+
+<ParamField path="data" type="uint8_t*" required>
+  Pointer to the payload bytes, or `NULL` for frames with no payload.
+</ParamField>
+
+<ParamField path="len" type="uint16_t" required>
+  Length of the payload in bytes. Pass `0` when `data` is `NULL`.
+</ParamField>
+
+The function writes the frame into `rfcomm_out_buffer` (1000 bytes), calculates the FCS with `crc8_calc`, and calls `bt_send_l2cap`.
+
+---
+
+### `_bt_rfcomm_send_sabm`
+
+Sends a Set Asynchronous Balanced Mode frame to open an RFCOMM channel.
+
+```objc
+void _bt_rfcomm_send_sabm(uint16_t source_cid, uint8_t initiator, uint8_t channel);
+```
+
+<ParamField path="source_cid" type="uint16_t" required>
+  L2CAP source channel identifier.
+</ParamField>
+
+<ParamField path="initiator" type="uint8_t" required>
+  Set to `1` when the iOS device is the initiating side.
+</ParamField>
+
+<ParamField path="channel" type="uint8_t" required>
+  RFCOMM channel (DLCI) to open. Pass `0` for the multiplexer channel, `1` for the first data channel.
+</ParamField>
+
+---
+
+### `_bt_rfcomm_send_uih_data`
+
+Sends a UIH data frame carrying application payload bytes.
+
+```objc
+void _bt_rfcomm_send_uih_data(
+    uint16_t source_cid,
+    uint8_t  initiator,
+    uint8_t  channel,
+    uint8_t  *data,
+    uint16_t len
+);
+```
+
+<ParamField path="source_cid" type="uint16_t" required>
+  L2CAP source channel identifier.
+</ParamField>
+
+<ParamField path="initiator" type="uint8_t" required>
+  Set to `1` when the iOS device is the initiator.
+</ParamField>
+
+<ParamField path="channel" type="uint8_t" required>
+  RFCOMM channel carrying the data.
+</ParamField>
+
+<ParamField path="data" type="uint8_t*" required>
+  Pointer to the payload bytes.
+</ParamField>
+
+<ParamField path="len" type="uint16_t" required>
+  Length of the payload in bytes.
+</ParamField>
+
+---
+
+### `_bt_rfcomm_send_uih_msc_cmd`
+
+Sends a UIH Modem Status Command frame on DLCI 0 to signal readiness on a data channel.
+
+```objc
+void _bt_rfcomm_send_uih_msc_cmd(
+    uint16_t source_cid,
+    uint8_t  initiator,
+    uint8_t  channel,
+    uint8_t  signals
+);
+```
+
+<ParamField path="source_cid" type="uint16_t" required>
+  L2CAP source channel identifier.
+</ParamField>
+
+<ParamField path="initiator" type="uint8_t" required>
+  Set to `1` when the iOS device is the initiator.
+</ParamField>
+
+<ParamField path="channel" type="uint8_t" required>
+  The data channel to reference in the MSC payload.
+</ParamField>
+
+<ParamField path="signals" type="uint8_t" required>
+  Modem signal byte. The connection bring-up uses `0x8d` (EA=1, FC=0, RTC=1, RTR=1, IC=0, DV=1).
+</ParamField>
+
+---
+
+### `_bt_rfcomm_send_uih_pn_command`
+
+Sends a UIH Parameter Negotiation Command on DLCI 0 to agree on the maximum frame size for a data channel.
+
+```objc
+void _bt_rfcomm_send_uih_pn_command(
+    uint16_t source_cid,
+    uint8_t  initiator,
+    uint8_t  channel,
+    uint16_t max_frame_size
+);
+```
+
+<ParamField path="source_cid" type="uint16_t" required>
+  L2CAP source channel identifier.
+</ParamField>
+
+<ParamField path="initiator" type="uint8_t" required>
+  Set to `1` when the iOS device is the initiator.
+</ParamField>
+
+<ParamField path="channel" type="uint8_t" required>
+  The channel to negotiate parameters for.
+</ParamField>
+
+<ParamField path="max_frame_size" type="uint16_t" required>
+  Maximum frame size in bytes. The connection bring-up uses `100`.
+</ParamField>
+
+The function builds a 10-byte PN payload using the Bluetooth-predefined convergence layer value `0xf0` (TS 07.10 section 5.5.3) and zero retransmissions.

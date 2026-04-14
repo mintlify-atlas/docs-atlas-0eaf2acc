@@ -1,0 +1,129 @@
+---
+title: "Bluetooth communication in HumanAPI"
+description: "Learn how HumanAPI transfers sensor data from hardware to your JavaScript using BTstack, RFCOMM over L2CAP, and a hex-encoded serial bridge."
+---
+
+HumanAPI uses BTstack to establish a Bluetooth connection between an iOS device and hardware (such as an Arduino BT board). Data travels over an RFCOMM channel layered on top of an L2CAP connection. When the hardware sends serial bytes, the native plugin captures them, encodes them as a colon-separated hex string, and calls `setHexData()` in your JavaScript layer.
+
+## Protocol stack
+
+```
+Hardware (Arduino BT / Polar transmitter)
+        ↕  Bluetooth RF
+BTstack (low-level HCI + L2CAP)
+        ↕  L2CAP channel
+RFCOMM (serial emulation over L2CAP)
+        ↕  raw bytes
+Objective-C packet_handler
+        ↕  hex string via stringByEvaluatingJavaScriptFromString
+JavaScript setHexData()
+```
+
+## RFCOMM frame types
+
+The plugin defines the RFCOMM control field values it handles:
+
+```objc
+// Control field values
+#define BT_RFCOMM_SABM       0x3F  // Set Asynchronous Balanced Mode
+#define BT_RFCOMM_UA         0x73  // Unnumbered Acknowledgement
+#define BT_RFCOMM_DM         0x0F  // Disconnected Mode
+#define BT_RFCOMM_DISC       0x53  // Disconnect
+#define BT_RFCOMM_UIH        0xEF  // Unnumbered Information with Header check
+#define BT_RFCOMM_UIH_PF     0xFF  // UIH with Poll/Final bit set (carries credits)
+```
+
+Multiplexer message types used during connection setup:
+
+```objc
+#define BT_RFCOMM_PN_CMD     0x83  // Parameter Negotiation command
+#define BT_RFCOMM_PN_RSP     0x81  // Parameter Negotiation response
+#define BT_RFCOMM_MSC_CMD    0xE3  // Modem Status Command
+#define BT_RFCOMM_MSC_RSP    0xE1  // Modem Status Response
+```
+
+## Connection handshake
+
+<Steps>
+  <Step title="HCI power on and local name">
+    When `initBlueTooth:` is called, BTstack is powered on. Once `HCI_STATE_WORKING` is reported, the device sets its local name and enables authentication.
+  </Step>
+  <Step title="L2CAP channel opened">
+    The plugin issues `bt_send_cmd(&l2cap_create_channel, addr, 0x03)` to open an L2CAP channel to the hardware's RFCOMM PSM (0x03). On success, `source_cid` is stored for subsequent sends.
+  </Step>
+  <Step title="RFCOMM multiplexer (SABM #0)">
+    A SABM frame is sent on DLCI 0 to start the RFCOMM multiplexer. The hardware responds with a UA frame.
+  </Step>
+  <Step title="Parameter negotiation">
+    A UIH PN command negotiates the maximum frame size (100 bytes). The hardware responds with a PN response.
+  </Step>
+  <Step title="RFCOMM channel open (SABM #1)">
+    A SABM frame is sent on the application DLCI (channel 1). The hardware responds with another UA frame.
+  </Step>
+  <Step title="Modem status exchange">
+    Both sides exchange MSC frames to signal readiness (`ea=1, fc=0, rtc=1, rtr=1, ic=0, dv=1`). After both MSC command and response are received, the RFCOMM channel is fully open.
+  </Step>
+</Steps>
+
+## Credit-based flow control
+
+Once the channel is open, the plugin uses credit-based flow control to prevent buffer overflow. Credits are sent in `UIH_PF` frames. The plugin replenishes credits (`0x30 = 48`) when:
+
+- Both MSC command and response have been exchanged (initial credit grant), or
+- 40 packets have been consumed since the last grant
+
+```objc
+if (credits_used > 40) {
+    send_credits_packet = 1;
+    credits_used = 0;
+}
+```
+
+## Delivering data to JavaScript
+
+When a data packet arrives (UIH frame on the application channel), the plugin iterates over the payload bytes, encodes them as a colon-separated hex string, and calls `setHexData` in the web view:
+
+```objc
+NSString * jsCallBack = [[NSString alloc] initWithFormat:@"setHexData('%s');", hex_dump];
+[viewer stringByEvaluatingJavaScriptFromString:jsCallBack];
+[jsCallBack release];
+```
+
+The JavaScript side receives the colon-separated hex string and decodes it:
+
+```javascript
+setHexData = humanapi.ceg.bluetooth.setHexData;
+
+humanapi.ceg.bluetooth.setHexData = function(val) {
+    var tmp = val.split(":");
+    // 0x0a = new packet start, 0x0d = end of packet
+    for (var i = 0, l = tmp.length; i < l; i++) {
+        if (tmp[i] == "0d") {
+            packets.push(that.toAscii(packet.join("")));
+        } else if (tmp[i] == "0a") {
+            packet = [];
+        } else {
+            packet.push(tmp[i]);
+        }
+    }
+    while (packets.length) {
+        var str = packets.shift();
+        dojo.publish("packet/new", [str]);
+    }
+};
+```
+
+<Note>
+  The `0x0a` byte marks the start of a new packet and `0x0d` marks the end. Any bytes in between are accumulated and published as a decoded ASCII string on the `"packet/new"` topic.
+</Note>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="PhoneGap integration" icon="mobile" href="/concepts/phonegap-integration">
+    How the Objective-C plugin extends PhoneGap to expose the Bluetooth layer.
+  </Card>
+  <Card title="Packet handler reference" icon="code" href="/reference/packet-handler">
+    Complete reference for the RFCOMM packet_handler C callback.
+  </Card>
+</CardGroup>

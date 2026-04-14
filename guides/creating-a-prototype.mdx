@@ -1,0 +1,118 @@
+---
+title: "Creating and scaffolding a new HumanAPI prototype"
+description: "Use the HumanAPI Makefile to scaffold a prototype, understand the source directory layout, and keep your edits in the right place."
+---
+
+HumanAPI ships with a Makefile that handles the repetitive work of setting up a PhoneGap project: copying the PhoneGap template, renaming project files, symlinking your source assets, and dropping in the Bluetooth plugin. You run one command per prototype and get a ready-to-open Xcode project. This page explains the layout of a prototype and how to use the build targets correctly.
+
+## Source directory layout
+
+Each prototype lives under `prototypes/src/<name>/` and follows this structure:
+
+```
+prototypes/src/ecg/
+├── www/          # HTML, CSS, and JavaScript source files
+│   ├── index.html
+│   ├── css/
+│   ├── js/
+│   └── img/
+├── icons/        # App icons for PhoneGap
+│   ├── Default.png
+│   └── icon.png
+└── arduino/      # Arduino sketches for the paired hardware
+```
+
+<Note>
+The `www/` folder is **not copied** into the dev project — it is symlinked. Changes you make in `prototypes/src/<name>/www/` are immediately reflected in the dev project without needing to rebuild.
+</Note>
+
+## Makefile targets
+
+The Makefile lives in `prototypes/build/` and exposes the following targets:
+
+| Target | Effect |
+|---|---|
+| `all` | Builds all four prototypes: `ecg`, `tempinfo`, `speedometer`, `fridgeaid` |
+| `ecg` | Scaffolds the ECG heart-rate prototype |
+| `tempinfo` | Scaffolds the temperature info prototype |
+| `speedometer` | Scaffolds the speedometer prototype |
+| `fridgeaid` | Scaffolds the fridge aid prototype |
+| `clean` | Deletes everything under `prototypes/dev/` |
+
+```makefile
+ecg:
+	# Creating new PhoneGap project in dev/ceg
+	sh build_phonegap.sh ecg
+
+clean:
+	rm -Rf $(DEV_DIR)
+```
+
+<Warning>
+`make clean` removes **all** generated projects in `prototypes/dev/` with no confirmation prompt. Any changes made inside that directory are permanently lost. Always edit files in `prototypes/src/` instead.
+</Warning>
+
+## Scaffolding a prototype
+
+<Steps>
+  <Step title="Navigate to the build directory">
+    All `make` commands must be run from `prototypes/build/`, not the repository root.
+
+    ```bash
+    cd prototypes/build
+    ```
+  </Step>
+
+  <Step title="Run make for your prototype">
+    Pass the prototype name as the target. For example, to scaffold the ECG prototype:
+
+    ```bash
+    make ecg
+    ```
+
+    To build all prototypes at once:
+
+    ```bash
+    make all
+    ```
+  </Step>
+
+  <Step title="Open the generated Xcode project">
+    After `make` completes, open the generated project in Xcode. The project files are at:
+
+    ```
+    prototypes/dev/<name>/iphone/
+    ```
+
+    For example:
+
+    ```bash
+    open prototypes/dev/ecg/iphone/<name>.xcodeproj
+    ```
+  </Step>
+
+  <Step title="Edit source files, not dev files">
+    Make all code changes in `prototypes/src/<name>/www/`. Because `www/` is a symlink, your edits are live immediately in the dev project.
+
+    To reset the dev project to a clean state at any time:
+
+    ```bash
+    make clean
+    make ecg
+    ```
+  </Step>
+</Steps>
+
+## What the build script does
+
+When you run `make ecg`, the `build_phonegap.sh` script performs these steps in order:
+
+1. Creates `prototypes/dev/ecg/iphone/` and copies the PhoneGap application template into it.
+2. Renames all template files and replaces the placeholder strings `___PROJECTNAMEASIDENTIFIER___` and `___PROJECTNAME___` with the prototype name.
+3. Removes the copied `www/` folder and replaces it with a symlink to `prototypes/src/ecg/www/`.
+4. Copies the shared `phonegap_plugins/` directory into the project as `Plugins/`.
+5. Copies `icons/Default.png` and `icons/icon.png` into the project root.
+
+<Tip>
+If you want to add a new prototype, create a directory under `prototypes/src/<name>/` with the `www/`, `icons/`, and optionally `arduino/` subdirectories, then add a corresponding target to the Makefile following the same pattern as `ecg` or `fridgeaid`.
+</Tip>

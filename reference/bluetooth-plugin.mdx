@@ -1,0 +1,149 @@
+---
+title: "Bluetooth PhoneGap plugin Objective-C class reference"
+description: "Reference for the Bluetooth PhoneGap plugin class, its public interface, the BTstack connection sequence, and error handling on iOS."
+---
+
+The `Bluetooth` class is a `PhoneGapCommand` subclass that bridges BTstack Bluetooth connectivity into the PhoneGap web view. It initializes the BTstack runtime, registers a C-level packet handler, and exposes a method for invoking JavaScript directly from native code. You add it to your PhoneGap project by copying the plugin source into the `Plugins/` directory during the build process.
+
+## Header interface
+
+The complete `Bluetooth.h` declaration:
+
+```objc Bluetooth.h
+#import <Foundation/Foundation.h>
+#import "PhoneGapCommand.h"
+#import "BluetoothDelegate.h"
+
+#import "btstack/btstack.h"
+
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+@interface Bluetooth : PhoneGapCommand {
+
+}
+
+void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
+- (void) evaluateWevView;
+- (void) initBlueTooth: (UIWebView*) webView;
+
+@end
+```
+
+## Methods
+
+### `initBlueTooth:(UIWebView*) webView`
+
+Initializes BTstack and connects it to the PhoneGap web view. Call this once when your application starts Bluetooth operation.
+
+```objc
+- (void) initBlueTooth: (UIWebView*) webView
+```
+
+<ParamField path="webView" type="UIWebView*" required>
+  The `UIWebView` instance managed by PhoneGap. The plugin stores this reference via `BluetoothDelegate` so the C-level packet handler can call back into JavaScript from outside Objective-C method scope.
+</ParamField>
+
+The method performs the following actions in order:
+
+<Steps>
+  <Step title="Initialize the run loop">
+    Calls `run_loop_init(RUN_LOOP_COCOA)` to set up the BTstack Cocoa run loop integration.
+  </Step>
+  <Step title="Open BTstack">
+    Calls `bt_open()`. If this fails, the method shows an alert and returns early without registering the packet handler.
+  </Step>
+  <Step title="Register the packet handler">
+    Calls `bt_register_packet_handler(packet_handler)` to route all HCI and L2CAP events to the `packet_handler` C function.
+  </Step>
+  <Step title="Power on the HCI controller">
+    Calls `bt_send_cmd(&btstack_set_power_mode, HCI_POWER_ON)` to bring the Bluetooth hardware online.
+  </Step>
+  <Step title="Store the web view reference">
+    Calls `[BluetoothDelegate setWebView:newWebView]` so that `packet_handler` can retrieve the web view from the static delegate later.
+  </Step>
+</Steps>
+
+#### Error handling
+
+If `bt_open()` returns a non-zero value, `initBlueTooth:` shows a `UIAlertView` and does not proceed with registration or power-on:
+
+```objc
+if ( bt_open() ){
+    UIAlertView* alertView = [[UIAlertView alloc] init];
+    alertView.title = @"Bluetooth not accessible!";
+    alertView.message = @"Connection to BTstack failed!\n"
+    "Please make sure that BTstack is installed correctly.";
+    [alertView addButtonWithTitle:@"Dismiss"];
+    [alertView show];
+}
+```
+
+<Warning>
+  BTstack cannot run while the iOS system Bluetooth stack is active. If `bt_open()` fails, ask the user to turn off Bluetooth in iOS System Settings before launching the app.
+</Warning>
+
+---
+
+### `evaluateWevView`
+
+Calls a JavaScript test function in the `UIWebView`. This method exists for development and smoke-testing purposes.
+
+```objc
+- (void) evaluateWevView
+```
+
+The method builds the string `test({x:2,y:3})` and passes it to `[webView stringByEvaluatingJavaScriptFromString:]`. The `test` function must be defined in your web app's JavaScript for this to have any effect.
+
+<Note>
+  The method name contains a typo ("Wev" instead of "Web") that matches the source. Do not rename it without updating all call sites.
+</Note>
+
+---
+
+### `packet_handler`
+
+A C function (not an Objective-C method) registered as the BTstack packet callback. BTstack calls it for every incoming HCI event and L2CAP data packet.
+
+```objc
+void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
+```
+
+<ParamField path="packet_type" type="uint8_t" required>
+  The class of packet received. The handler branches on `L2CAP_DATA_PACKET` and `HCI_EVENT_PACKET`.
+</ParamField>
+
+<ParamField path="channel" type="uint16_t" required>
+  The L2CAP source channel identifier for the connection.
+</ParamField>
+
+<ParamField path="packet" type="uint8_t*" required>
+  Pointer to the raw packet bytes. The layout depends on `packet_type`.
+</ParamField>
+
+<ParamField path="size" type="uint16_t" required>
+  Length of the packet buffer in bytes.
+</ParamField>
+
+See the [RFCOMM packet handler reference](/reference/packet-handler) for full documentation of all packet types and events handled by this function.
+
+## `BluetoothDelegate`
+
+`BluetoothDelegate` is a minimal Objective-C class that holds a static reference to the `UIWebView`. It allows the C-level `packet_handler` to retrieve the web view without access to an Objective-C `self` pointer.
+
+```objc BluetoothDelegate.h
+@interface BluetoothDelegate : NSObject
+
++ (UIWebView*)webView;
++ (void)setWebView:(UIWebView*)newWebView;
+
+@end
+```
+
+The implementation stores the reference in a `static UIWebView* currentWebView` variable and releases the previous value on each update.
+
+<Tip>
+  Because `BluetoothDelegate` uses a static variable, only one `UIWebView` is active at a time. This is sufficient for single-view PhoneGap applications.
+</Tip>

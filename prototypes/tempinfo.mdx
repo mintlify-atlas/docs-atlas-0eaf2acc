@@ -1,0 +1,56 @@
+---
+title: "TempInfo temperature sensor prototype"
+description: "Build a PhoneGap mobile app that connects to an external Bluetooth sensor and displays real-time temperature and humidity readings on your device."
+---
+
+The TempInfo prototype is a PhoneGap mobile web app that pairs with an external Bluetooth weather sensor and shows you the current temperature and humidity. It is the simplest sensor-display prototype in the HumanAPI collection and is a good starting point if you want to understand how the framework pipes raw Bluetooth data into a mobile UI.
+
+## Build the app
+
+Run the following command from the root of the HumanAPI repository to build and package the TempInfo prototype:
+
+```bash
+make tempinfo
+```
+
+## What TempInfo does
+
+<CardGroup cols={2}>
+  <Card title="Read sensor data" icon="thermometer">
+    Connects to an external Bluetooth temperature and humidity sensor and receives measurements over the Bluetooth serial profile.
+  </Card>
+  <Card title="Display readings" icon="gauge">
+    Shows the current temperature and humidity values in the mobile web UI, updating in real time as new packets arrive from the sensor.
+  </Card>
+</CardGroup>
+
+## Hardware requirements
+
+TempInfo is designed for external Bluetooth sensors that broadcast temperature and humidity over a serial Bluetooth profile — the same type of low-cost weather sensor modules commonly used in Arduino and similar embedded projects.
+
+<Note>
+The app runs inside PhoneGap, so it relies on the native Bluetooth plugin for actual hardware access. Make sure your PhoneGap build includes a Bluetooth serial plugin that exposes a `setHexData`-compatible interface to the web layer.
+</Note>
+
+## Extending TempInfo
+
+Because TempInfo is a minimal prototype, it is straightforward to adapt for other sensor types or richer UIs.
+
+<Steps>
+  <Step title="Add data persistence">
+    Follow the pattern used in the ECG prototype: open a Web SQL database with `openDatabase()`, create a readings table, and call `saveEntry()` after each measurement to build a historical log.
+  </Step>
+  <Step title="Support additional sensor channels">
+    The Bluetooth packet parser splits incoming data on whitespace. Add extra fields (for example, atmospheric pressure or CO₂ level) by extending the packet format on the hardware side and reading the additional array positions in the JavaScript subscriber.
+  </Step>
+  <Step title="Add threshold alerts">
+    Define a `threshold` value and call an `alarm()` function when a reading exceeds it — the same approach used in `paintEcg()` in the ECG prototype.
+  </Step>
+  <Step title="Plot a trend chart">
+    Accumulate readings in an array and use the HTML5 canvas API to draw a rolling line chart, following the canvas rendering pattern in `base.js` of the ECG prototype.
+  </Step>
+</Steps>
+
+<Tip>
+Start from the ECG prototype's `bluetooth.js` to reuse the hex-to-ASCII packet reassembly logic. The `setHexData` function and the `dojo.publish("packet/new", ...)` pattern work the same way regardless of the sensor type.
+</Tip>

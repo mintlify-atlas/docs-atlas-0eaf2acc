@@ -1,0 +1,118 @@
+---
+title: "PhoneGap integration and the native bridge"
+description: "Understand how HumanAPI extends PhoneGap with a custom Bluetooth plugin that bridges Objective-C hardware code and your JavaScript web application."
+---
+
+PhoneGap (now Apache Cordova) wraps a web application in a native mobile container, giving HTML/JavaScript apps access to device capabilities through native plugins. HumanAPI adds a custom Bluetooth plugin to PhoneGap that connects to external hardware via BTstack and delivers sensor data to your JavaScript layer by calling functions directly on the embedded UIWebView.
+
+## The plugin architecture
+
+The `Bluetooth` class is a subclass of `PhoneGapCommand`, the base class for all PhoneGap plugins. This pattern gives the plugin access to the host web view and allows it to evaluate JavaScript strings in the page context.
+
+```objc
+// Bluetooth.h
+@interface Bluetooth : PhoneGapCommand {
+}
+
+- (void) evaluateWevView;
+- (void) initBlueTooth: (UIWebView*) webView;
+
+@end
+```
+
+The plugin is loaded by PhoneGap at startup and receives a reference to the `UIWebView` that hosts your web application.
+
+## Initializing Bluetooth
+
+Call `initBlueTooth:` with the current web view to start the Bluetooth stack:
+
+```objc
+- (void) initBlueTooth: (UIWebView*) webView
+{
+    run_loop_init(RUN_LOOP_COCOA);
+    if ( bt_open() ){
+        // Show error alert — BTstack not accessible
+        UIAlertView* alertView = [[UIAlertView alloc] init];
+        alertView.title = @"Bluetooth not accessible!";
+        alertView.message = @"Connection to BTstack failed!\n"
+            "Please make sure that BTstack is installed correctly.";
+        [alertView addButtonWithTitle:@"Dismiss"];
+        [alertView show];
+    } else {
+        bt_register_packet_handler(packet_handler);
+        bt_send_cmd(&btstack_set_power_mode, HCI_POWER_ON);
+    }
+
+    UIWebView * newWebView = webView;
+    [BluetoothDelegate setWebView:newWebView];
+}
+```
+
+<Warning>
+  BTstack requires that standard Bluetooth is turned off in iOS System Settings before it can initialize. If `bt_open()` fails, the plugin shows an alert asking the user to check their BTstack installation.
+</Warning>
+
+## Calling JavaScript from native code
+
+When the hardware sends data, the plugin encodes the bytes as a hex string and calls `setHexData()` in the web view using `stringByEvaluatingJavaScriptFromString:`:
+
+```objc
+UIWebView * viewer = [BluetoothDelegate webView];
+NSString * jsCallBack = [[NSString alloc] initWithFormat:@"setHexData('%s');", hex_dump];
+[viewer stringByEvaluatingJavaScriptFromString:jsCallBack];
+[jsCallBack release];
+```
+
+This is the only public interface between the native layer and your JavaScript. Your JavaScript must expose a global `setHexData` function that accepts the hex-encoded string.
+
+## The BluetoothDelegate singleton
+
+The `BluetoothDelegate` class manages the UIWebView reference across the asynchronous Bluetooth callbacks. Because BTstack's `packet_handler` is a C-level function (not an Objective-C method), it cannot hold a reference to `self`. `BluetoothDelegate` provides a class-level accessor instead:
+
+```objc
+// BluetoothDelegate.h
+@interface BluetoothDelegate : NSObject {
+}
++ (UIWebView *) webView;
++ (void) setWebView: (UIWebView *) webView;
+@end
+```
+
+The packet handler retrieves the web view via `[BluetoothDelegate webView]` each time it needs to call JavaScript.
+
+<Note>
+  The `BluetoothDelegate` uses a class method (`+`) rather than an instance method (`-`) so it can be accessed from the C-level `packet_handler` function without an Objective-C object reference.
+</Note>
+
+## HCI event handling
+
+The plugin handles HCI events to manage the full connection lifecycle:
+
+<AccordionGroup>
+  <Accordion title="BTSTACK_EVENT_POWERON_FAILED">
+    Bluetooth hardware initialization failed. The plugin logs the error and calls `exit(1)`. Make sure standard Bluetooth is disabled in System Settings.
+  </Accordion>
+  <Accordion title="BTSTACK_EVENT_STATE (HCI_STATE_WORKING)">
+    BTstack is ready. The plugin sets the local device name to `"BTstack-Test"` and enables authentication.
+  </Accordion>
+  <Accordion title="HCI_EVENT_PIN_CODE_REQUEST">
+    A remote device requests pairing. The plugin automatically responds with PIN `"12345"`. Change this constant in `Bluetooth.m` to match your hardware's PIN.
+  </Accordion>
+  <Accordion title="L2CAP_EVENT_CHANNEL_OPENED">
+    An L2CAP channel to the hardware is open. The plugin stores `source_cid` and `con_handle`, then sends the first RFCOMM SABM frame to start the multiplexer.
+  </Accordion>
+  <Accordion title="HCI_EVENT_DISCONNECTION_COMPLETE">
+    The connection was closed. The plugin calls `exit(0)`.
+  </Accordion>
+</AccordionGroup>
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Bluetooth plugin reference" icon="puzzle-piece" href="/reference/bluetooth-plugin">
+    Full reference for the Bluetooth class interface and its public methods.
+  </Card>
+  <Card title="Bluetooth communication" icon="bluetooth" href="/concepts/bluetooth-communication">
+    How RFCOMM packets flow from hardware to your JavaScript application.
+  </Card>
+</CardGroup>

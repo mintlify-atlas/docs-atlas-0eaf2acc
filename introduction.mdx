@@ -1,0 +1,50 @@
+---
+title: "HumanAPI: Connecting Browsers to Real-World Hardware"
+description: "HumanAPI explores the browser as a universal platform — letting JavaScript apps talk directly to physical hardware over Bluetooth, not just web services."
+---
+
+HumanAPI is an open-source framework that pushes the browser beyond desktops and laptops. Instead of limiting web apps to fetching data from web services, HumanAPI lets you build JavaScript, HTML, and CSS applications that communicate directly with real-world hardware over Bluetooth. You write a standard mobile web app, and HumanAPI handles the low-level Bluetooth connection underneath.
+
+The project uses [PhoneGap](http://phonegap.com) as the mobile container to run your web app on iOS, and [BTstack](https://github.com/bluekitchen/btstack) as the native Bluetooth stack that manages the hardware connection. Your JavaScript code never touches the native layer directly — HumanAPI's PhoneGap plugin bridges the gap, forwarding raw hardware packets up to your web app as hex strings you can parse and render.
+
+## What you can build
+
+HumanAPI ships with four working prototypes that demonstrate the range of hardware you can connect:
+
+- **ECG** — reads heart-rate data from an Arduino BT and renders a live waveform on an HTML5 `<canvas>`
+- **Tempinfo** — displays temperature readings from a Bluetooth sensor
+- **Speedometer** — shows real-time speed data from Bluetooth hardware
+- **FridgeAid** — connects to a Bluetooth weight sensor to count how many bottles remain in a drinks crate
+
+Each prototype is a self-contained PhoneGap project you build with a single `make` command.
+
+## Architecture at a glance
+
+HumanAPI has three layers:
+
+1. **Hardware** — a Bluetooth device (such as an Arduino BT) that streams serial data over RFCOMM
+2. **Native Bluetooth plugin** — an Objective-C PhoneGap plugin (`Bluetooth.m`) built on BTstack that opens an L2CAP channel, completes the RFCOMM handshake, and decodes incoming packets
+3. **JavaScript web app** — your HTML/CSS/JS app, which receives decoded hex data via the global `setHexData()` callback and renders it in the browser
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install the prerequisites and build your first HumanAPI prototype in minutes.
+  </Card>
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    Understand how data flows from hardware through BTstack to your JavaScript app.
+  </Card>
+</CardGroup>
+
+## Technologies used
+
+| Layer | Technology |
+|---|---|
+| Mobile container | PhoneGap |
+| Bluetooth stack | BTstack (iOS) |
+| App language | JavaScript, HTML, CSS |
+| Target platform | iOS (iPhone/iPad) |
+| Hardware reference | Arduino BT |
+
+<Note>
+  Although the current prototypes target iOS via PhoneGap, the project README notes that any widget runtime can ultimately be used — PhoneGap is a starting point, not a hard requirement.
+</Note>

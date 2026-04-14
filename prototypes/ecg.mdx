@@ -1,0 +1,241 @@
+---
+title: "ECG heart rate monitor prototype"
+description: "Build a PhoneGap mobile app that connects to Polar Bluetooth transmitters, renders a live ECG waveform on canvas, and logs GPS-tagged training sessions."
+---
+
+The ECG prototype is a PhoneGap mobile web app that pairs with Polar Bluetooth heart rate transmitters, renders a continuous ECG waveform on an HTML5 canvas, and lets you record training sessions with GPS route tracking stored in a local SQLite database. It ships as one of the HumanAPI reference prototypes and is the most fully-featured example in the collection.
+
+## Build the app
+
+Run the following command from the root of the HumanAPI repository to build and package the ECG prototype:
+
+```bash
+make ecg
+```
+
+## App structure
+
+The app contains three views defined as `<div class="view ...">` elements in `index.html`. Navigation between views is handled by toggling the `displayNone` CSS class — there is no router.
+
+<CardGroup cols={3}>
+  <Card title="Sports" icon="heart-pulse">
+    The default view. Shows the live heart rate readout, the ECG canvas, a **Start / Stop** button to record a training session, and an **Adv** toggle to enable detailed GPS tracking.
+  </Card>
+  <Card title="Log" icon="list">
+    Lists all saved training sessions retrieved from the local SQLite database, ordered newest-first. Tap **Edit** to reveal per-row **Delete** buttons.
+  </Card>
+  <Card title="Details" icon="map">
+    Displays statistics for a selected session (date, duration, min/max/avg heart rate) and, when GPS data is available, renders the route as a red polyline on a Google Maps embed.
+  </Card>
+</CardGroup>
+
+## Bluetooth data format
+
+The Bluetooth layer in `bluetooth.js` receives raw hex bytes from the device, reassembles them into newline-delimited packets, converts each packet from hex to ASCII, and publishes it on the `packet/new` Dojo topic.
+
+Each published packet is a space-separated string with five fields:
+
+| Field | Description |
+|---|---|
+| `status` | Connection status. `0` means no valid signal; any value `>= 1` means connected. |
+| `count` | Current iteration counter for this packet sequence. |
+| `dataStatus` | Data validity flag. Values other than `1` indicate invalid data. |
+| `totalCount` | Total number of ECG iterations received so far. |
+| `ecgValue` | The raw ECG value used to draw the waveform and compute heart rate. |
+
+### Dojo subscribe pattern
+
+`base.js` subscribes to the `packet/new` topic to process each incoming packet:
+
+```javascript
+dojo.subscribe("packet/new", function(msg){
+    msg = msg.replace(/\s+$/,""); // Right trim whitespace
+    var data = msg.split(" ");
+
+    // Set connection status
+    _t.connected = true;
+
+    if (data.length == 5 && data[4].length == 0){ // First four items are info
+        return;
+    }
+
+    _t.status = data.shift();
+
+    var cnt = data.shift(),        // current iteration
+        dataStatus = data.shift(), // if different than 1 no valid data
+        totalCnt = data.shift();   // total count of ecg iterations
+
+    // First display the current heart rate
+    if (_t.status < 1){
+        _t.nlDeviceInfo.addClass("disabled");
+    }else{
+        _t.nlDeviceInfo.removeClass("disabled");
+    }
+
+    _t.ecgData = [data[0]].concat(_t.ecgData); // only add latest value
+
+    // Clean up the data array
+    while (_t.ecgData.length > _t.ecgPosition.w){
+        _t.ecgData.pop();
+    }
+
+    _t.paintEcg();
+});
+```
+
+## Key functions
+
+<Steps>
+  <Step title="humanapi.ceg.init()">
+    Called once on `dojo.ready`. Acquires the canvas element and its 2D context, binds the **Start** and **Adv** button click handlers, initialises navigation button listeners, and opens the local SQLite database via `openDb()`.
+
+    ```javascript
+    this.init = function(){
+        this.c = document.getElementById("ecg");
+        this.ctx = _t.c.getContext("2d");
+
+        this.nlButtonStart.onclick(_t, "trainingTrigger");
+        this.nlButtonAdv.onclick(_t, "activateAdv");
+
+        this.initButtons();
+        this.openDb();
+    };
+    ```
+  </Step>
+  <Step title="paintEcg()">
+    Renders the ECG waveform on every packet received. It clears the canvas, fills a green background, then draws a stroke path through every value in `ecgData`, scaling each point to fit the canvas dimensions. It also updates the heart rate display and fires `alarm()` when the rate exceeds `this.threshold` (default `120`).
+
+    ```javascript
+    this.paintEcg = function(){
+        this.ecgData[0] = parseInt(this.ecgData[0]);
+
+        if (isNaN(this.ecgData[0])){
+            return;
+        }
+
+        this.nlHeartRate.attr("innerHTML", this.ecgData[0]);
+        this.currentHeartRate = this.ecgData[0];
+
+        if (!this.max || this.currentHeartRate > this.max){ this.max = this.currentHeartRate; }
+        if (!this.min || this.currentHeartRate < this.min){ this.min = this.currentHeartRate; }
+
+        this.avgTotal += parseInt(this.ecgData[0]);
+        this.avgCnt++;
+
+        // clear canvas
+        this.ctx.clearRect(0,0,this.c.width,this.c.height);
+        this.ctx.fillStyle = "rgb(207,233,201)";
+        this.ctx.fillRect(0,0,this.c.width,this.c.height);
+
+        this.ctx.beginPath();
+        this.ctx.strokeStyle = "rgb(25,66,16)";
+
+        var px = 0, py = 0, x=0, item;
+        this.ctx.moveTo(this.ecgData[0], 0);
+        for (var i=0; i<this.ecgData.length; i++){
+            if (i<=this.ecgPosition.w){
+                if (this.ecgData[i] > this.threshold){
+                    this.alarm();
+                }
+                x=i*this.ecgPosition.w/20;
+                y = this.ecgPosition.h-this.ecgData[i];
+
+                this.ctx.moveTo(px, py);
+                this.ctx.lineTo(x, y);
+
+                py = y;
+                px = x;
+            }
+        }
+
+        this.ctx.stroke();
+        this.ctx.closePath();
+    };
+    ```
+  </Step>
+  <Step title="trainingTrigger()">
+    Toggles a recording session on and off. On the first press it captures `Date.getTime()` as the session start timestamp and starts a `setInterval` timer. On the second press it computes `stop`, `minRate`, `maxRate`, and `avgRate`, calls `saveEntry()` to persist the session, then resets all accumulators.
+  </Step>
+  <Step title="activateAdv()">
+    Toggles detailed GPS tracking. When enabled, it calls `navigator.geolocation.watchPosition()` and appends `{ time, lat, lng, rate }` objects to `session.adv` on every position update. When disabled it calls `navigator.geolocation.clearWatch()` to stop the watcher.
+  </Step>
+  <Step title="saveEntry()">
+    Inserts the completed session into the `CegData` table. The `adv` GPS array is serialised to JSON before insertion. After a successful write it reloads the Log view by calling `getEntries(renderLog)`.
+  </Step>
+  <Step title="deleteEntry()">
+    Executes a `DELETE FROM CegData WHERE id = ?` statement and removes the corresponding DOM node from the Log list.
+  </Step>
+</Steps>
+
+## Local database schema
+
+The app opens a Web SQL database named `HumanApiSports` (200 KB quota) and creates the following table on first run:
+
+```sql
+CREATE TABLE CegData (
+    id       INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+    start    REAL,
+    stop     REAL,
+    minRate  REAL,
+    maxRate  REAL,
+    avgRate  REAL,
+    adv      TEXT
+)
+```
+
+`start` and `stop` are Unix timestamps in milliseconds. `adv` stores the GPS route as a JSON-serialised array of `{ time, lat, lng, rate }` objects, or an empty string when detailed tracking was not enabled for that session.
+
+## Arduino firmware
+
+The `arduino/` subdirectory contains the sketch that runs on the Arduino BT hardware side. The sketch reads heart rate data from an HRMI (Heart Rate Monitor Interface) module connected over I²C and streams it over the serial port — which BTstack then forwards as Bluetooth serial data to the iOS app.
+
+### Key configuration
+
+```cpp
+#define HRMI_HOST_BAUDRATE 115200  // Serial baud rate to the iOS device
+#define HRMI_I2C_ADDR 0            // I2C address of the HRMI module
+#define HRMI_HR_ALG 1              // Heart rate algorithm: 1 = default
+```
+
+### Serial output format
+
+The Arduino sends one line per loop iteration (every 1 second). Each line starts with a status byte (`1` for valid data, `0` for failure), then the iteration count, then up to 30 ECG sample values:
+
+```
+1 <count> <dataStatus> <totalCount> <ecgValue0> [ecgValue1 ...]\n
+```
+
+This is the same format the JavaScript `packet/new` subscriber reads — `status`, `cnt`, `dataStatus`, `totalCount`, and the ECG values. The HRMI can return up to 30 heart rate values per request (limited by the Arduino I²C 32-byte buffer constraint).
+
+```cpp
+if (hrmiGetData(hrmi_addr, numRspBytes, i2cRspArray) != -1) {
+    Serial.print("1 ");
+    Serial.print(numEntries);
+    Serial.print(" ");
+    for (int i=0; i<numRspBytes; i++) {
+        Serial.print(i2cRspArray[i], DEC);
+        if (i<numRspBytes-1){ Serial.print(" "); }
+    }
+} else {
+    Serial.print("0");
+}
+Serial.println();
+```
+
+The iteration count `numEntries` increments from 0 to 30 and resets, cycling through the number of values requested per read.
+
+<Note>
+  The HRMI library (`hrmi_funcs.cpp`) must be present in your Arduino sketch directory. The I2C pins on the Arduino are Analog In 4 (SDA) and Analog In 5 (SCL), each with a recommended 4.7 kΩ pull-up resistor.
+</Note>
+
+## GPS and Google Maps integration
+
+When you enable **Adv** mode and record a session with GPS data, the Details view renders an interactive map. The app computes the average latitude and longitude of all recorded waypoints to centre the map, then draws a red polyline through the full route using the Google Maps JavaScript API (`google.maps.Polyline`).
+
+<Note>
+The Google Maps API is loaded from `maps.google.com` at runtime with `sensor=true`. The device must have an active internet connection to display the map in the Details view.
+</Note>
+
+<Tip>
+To mock Bluetooth input during development, uncomment the `_mock.js` script tag in `index.html`. The production build uses `bluetooth.js` and the real `setHexData` global that PhoneGap calls into.
+</Tip>

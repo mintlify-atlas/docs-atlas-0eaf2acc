@@ -1,0 +1,186 @@
+---
+title: "HumanAPI prototypes Makefile and build scripts reference"
+description: "Reference for the HumanAPI prototypes Makefile: all targets, the DEV_DIR variable, the build_phonegap.sh script, and the dev/ folder lifecycle."
+---
+
+The Makefile in `prototypes/build/` automates the creation of PhoneGap Xcode projects for each HumanAPI prototype. Running a target calls `build_phonegap.sh` with the prototype name, which scaffolds a complete iOS PhoneGap project under `prototypes/dev/`, symlinks the prototype's `www/` directory into it, and copies the Bluetooth plugin source. You never edit files in `dev/` directly — all your source changes go in `prototypes/src/`.
+
+## Makefile
+
+```makefile
+# HumanApi prototypes Makefile
+#
+# This allows you to easily create the correct environments for your
+# HumanApi prototypes
+
+DEV_DIR := ../dev/*
+
+all: ecg tempinfo speedometer fridgeaid
+
+clean:
+	rm -Rf $(DEV_DIR)
+
+fridgeaid:
+	# Creating new PhoneGap project in dev/fridgeaid
+	sh build_phonegap.sh fridgeaid
+
+ecg:
+	# Creating new PhoneGap project in dev/ceg
+	sh build_phonegap.sh ecg
+
+speedometer:
+	# Creating new PhoneGap project in dev/speedometer
+	sh build_phonegap.sh speedometer
+
+tempinfo:
+	# Creating new PhoneGap project in dev/tempinfo
+	sh build_phonegap.sh tempinfo
+```
+
+## Variables
+
+### `DEV_DIR`
+
+```makefile
+DEV_DIR := ../dev/*
+```
+
+Expands to `../dev/*`, which resolves to `prototypes/dev/*` relative to `prototypes/build/`. The `clean` target passes this glob to `rm -Rf`, removing all generated project directories in one pass.
+
+## Targets
+
+### `all`
+
+```makefile
+all: ecg tempinfo speedometer fridgeaid
+```
+
+Builds all four prototypes in sequence. Run this when setting up the repository for the first time:
+
+```bash
+cd prototypes/build
+make all
+```
+
+---
+
+### `clean`
+
+```makefile
+clean:
+	rm -Rf $(DEV_DIR)
+```
+
+<Warning>
+  `make clean` runs `rm -Rf ../dev/*` and permanently deletes every generated project under `prototypes/dev/`. Because `www/` is a symlink, the web source in `prototypes/src/` is safe, but all Xcode project files, compiled resources, and plugin copies in `dev/` are destroyed. Re-run `make all` (or the individual target) to regenerate.
+</Warning>
+
+---
+
+### `ecg`
+
+```makefile
+ecg:
+	sh build_phonegap.sh ecg
+```
+
+Creates the PhoneGap project for the ECG heart-rate prototype at `prototypes/dev/ecg/iphone/`. The `www/` directory is symlinked to `prototypes/src/ecg/www/`.
+
+---
+
+### `tempinfo`
+
+```makefile
+tempinfo:
+	sh build_phonegap.sh tempinfo
+```
+
+Creates the PhoneGap project for the temperature information prototype at `prototypes/dev/tempinfo/iphone/`.
+
+---
+
+### `speedometer`
+
+```makefile
+speedometer:
+	sh build_phonegap.sh speedometer
+```
+
+Creates the PhoneGap project for the speedometer prototype at `prototypes/dev/speedometer/iphone/`.
+
+---
+
+### `fridgeaid`
+
+```makefile
+fridgeaid:
+	sh build_phonegap.sh fridgeaid
+```
+
+Creates the PhoneGap project for the fridge aid prototype at `prototypes/dev/fridgeaid/iphone/`.
+
+## `build_phonegap.sh`
+
+The script accepts a single argument — the prototype name — and constructs the full PhoneGap project directory:
+
+```bash build_phonegap.sh
+NAME=$1
+
+BUILD_DIR=`pwd`
+
+GIT_ROOT="$BUILD_DIR/../"
+SOURCE_DIR="$BUILD_DIR/../src"
+DEV_DIR="$BUILD_DIR/../dev"
+
+ARR_REPLACE=("___PROJECTNAMEASIDENTIFIER___" "___PROJECTNAME___")
+mkdir -p $DEV_DIR/$NAME/iphone
+cp -R "$SOURCE_DIR/phonegap/iphone/PhoneGap-based Application/" $DEV_DIR/$NAME/iphone
+
+# Rename files and replace vars
+cd $DEV_DIR/$NAME/iphone;
+
+for key in "${ARR_REPLACE[@]}"
+do
+    find . -name "$key*" | sed "s/\(.*\)\($key\)\(.*\)/mv & \1$NAME\3/" | sh;
+
+    for file in $(grep -l -R $key "$DEV_DIR/$NAME/iphone")
+    do
+        sed -e "s/$key/$NAME/g" $file > /tmp/tempfile.tmp && mv /tmp/tempfile.tmp $file
+    done
+done
+
+# Symlink www contents
+rm -Rf "$DEV_DIR/$NAME/iphone/www/"
+ln -s "$SOURCE_DIR/$NAME/www/" $DEV_DIR/$NAME/iphone/www
+
+# Copy plugins
+cp -R "$SOURCE_DIR/phonegap_plugins/" $DEV_DIR/$NAME/iphone/Plugins
+
+# Add phonegap specific icons
+cp $SOURCE_DIR/$NAME/icons/Default.png $DEV_DIR/$NAME/iphone
+cp $SOURCE_DIR/$NAME/icons/icon.png $DEV_DIR/$NAME/iphone
+```
+
+The script performs these steps in order:
+
+<Steps>
+  <Step title="Create the project directory">
+    Runs `mkdir -p $DEV_DIR/$NAME/iphone` to create the output directory if it does not exist, then copies the PhoneGap template from `src/phonegap/iphone/PhoneGap-based Application/`.
+  </Step>
+  <Step title="Rename template placeholders">
+    Iterates over the two placeholder strings `___PROJECTNAMEASIDENTIFIER___` and `___PROJECTNAME___`. For each, it renames any files whose names contain the placeholder, then does an in-place `sed` substitution on every file that contains the string.
+  </Step>
+  <Step title="Symlink the www directory">
+    Removes the copied `www/` directory and creates a symlink from `dev/$NAME/iphone/www/` to `src/$NAME/www/`. This means any change to HTML, CSS, or JavaScript in `src/` is immediately visible in the Xcode project without rebuilding.
+  </Step>
+  <Step title="Copy the Bluetooth plugin">
+    Copies everything in `src/phonegap_plugins/` to `dev/$NAME/iphone/Plugins/`. Unlike `www/`, this is a copy, not a symlink, so plugin source changes require re-running the make target.
+  </Step>
+  <Step title="Copy icons">
+    Copies `Default.png` and `icon.png` from `src/$NAME/icons/` into the Xcode project root at `dev/$NAME/iphone/`.
+  </Step>
+</Steps>
+
+<Note>
+  The `sed -i` flag is not used because it behaves differently on macOS. The script writes output to `/tmp/tempfile.tmp` and then uses `mv` to replace the original file, which works consistently across macOS and Linux.
+</Note>

@@ -1,0 +1,55 @@
+---
+title: "The browser as a hardware platform"
+description: "HumanAPI explores how web technologies can reach beyond traditional screens to control and visualize data from physical hardware devices."
+---
+
+The browser is the most widely deployed runtime on the planet, yet it has traditionally been confined to communicating with webservices. HumanAPI challenges that assumption: why not use JavaScript, HTML, and CSS to build interfaces for real-world hardware? The same technologies that power modern web apps can drive sensor dashboards, medical devices, and IoT interfaces — running on a phone held in your hand.
+
+## The core idea
+
+Standard browsers connect to webservices over HTTP. HumanAPI extends that model by adding a second communication channel: Bluetooth. Your web app code remains ordinary JavaScript — it subscribes to events and updates the DOM — but those events now originate from physical hardware rather than a remote API.
+
+This means you can apply familiar web development workflows to hardware projects:
+
+- **Rapid iteration**: Edit HTML, CSS, and JavaScript without recompiling native code
+- **Familiar tooling**: Use any JavaScript library (HumanAPI uses Dojo), browser developer tools, and standard debugging techniques
+- **Declarative UI**: Describe your sensor dashboard in HTML and CSS rather than in platform-specific UI frameworks
+- **Portability**: The web layer is independent of the hardware protocol — swap the Bluetooth plugin for another transport without touching your application code
+
+## What changes
+
+To make this work, something has to bridge the gap between Bluetooth hardware and your JavaScript code. In HumanAPI, that bridge is a native PhoneGap plugin written in Objective-C. The plugin connects to devices via BTstack, receives raw serial data, and calls a JavaScript function in your web view with hex-encoded packet data.
+
+Your JavaScript never sees the Bluetooth protocol directly. It receives clean, decoded strings and reacts to them — exactly as it would react to a fetch response or a WebSocket message.
+
+<Note>
+  HumanAPI prototypes currently run on iOS using PhoneGap and BTstack. The architecture is intentionally layered so that the native transport can be replaced — any widget runtime that can call JavaScript functions can serve as the host.
+</Note>
+
+## Trade-offs to consider
+
+<AccordionGroup>
+  <Accordion title="Performance ceiling">
+    JavaScript running in a UIWebView is slower than native code. For high-frequency sensor data (such as a fast ECG signal), you may need to throttle the update rate or batch packets before passing them to the JavaScript layer.
+  </Accordion>
+  <Accordion title="Platform dependency">
+    The Bluetooth plugin is written in Objective-C and depends on BTstack. Porting to Android or other platforms requires rewriting the native layer, though the JavaScript application code is portable.
+  </Accordion>
+  <Accordion title="Security model">
+    Running a web app inside a native container gives it access to hardware that a sandboxed browser tab would never have. Review what your web layer can access and restrict it appropriately for production use.
+  </Accordion>
+  <Accordion title="BTstack system requirement">
+    BTstack requires standard Bluetooth to be turned off in iOS System Settings to function. This is a BTstack limitation, not a HumanAPI one, but it affects the end-user experience.
+  </Accordion>
+</AccordionGroup>
+
+## Explore further
+
+<CardGroup cols={2}>
+  <Card title="Bluetooth communication" icon="bluetooth" href="/concepts/bluetooth-communication">
+    How HumanAPI transfers data from hardware to your JavaScript using RFCOMM over BTstack.
+  </Card>
+  <Card title="PhoneGap integration" icon="mobile" href="/concepts/phonegap-integration">
+    How the native Objective-C plugin bridges the hardware layer and your web app.
+  </Card>
+</CardGroup>

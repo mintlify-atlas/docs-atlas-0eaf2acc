@@ -1,0 +1,87 @@
+---
+title: "Setting up your HumanAPI development environment"
+description: "Install and configure the tools you need to build HumanAPI prototypes: Xcode, an iPhone developer account, PhoneGap with submodules, and BTstack."
+---
+
+Before you write a single line of JavaScript, you need three things in place: an Apple development environment with Xcode and an active iPhone developer account, a local clone of the PhoneGap repository with its submodules fully checked out, and BTstack installed on your iOS device. This guide walks you through each step in order.
+
+## Prerequisites
+
+<CardGroup cols={3}>
+  <Card title="Xcode" icon="hammer">
+    Required to build and deploy PhoneGap-based iPhone applications. Install from the Mac App Store.
+  </Card>
+  <Card title="iPhone developer account" icon="apple">
+    An active Apple developer account is required to sign and deploy apps to a physical device.
+  </Card>
+  <Card title="BTstack" icon="bluetooth">
+    BTstack replaces the standard iOS Bluetooth stack and must be installed on the target device.
+  </Card>
+</CardGroup>
+
+## Directory structure
+
+The repository organises prototype work into three top-level folders under `prototypes/`:
+
+| Directory | Purpose |
+|---|---|
+| `prototypes/src/` | All source files — edit code here only |
+| `prototypes/build/` | Makefile and build scripts |
+| `prototypes/dev/` | Generated project files for testing — do not edit |
+
+<Warning>
+Never edit files inside `prototypes/dev/`. Running `make clean` deletes this entire directory. Keep all your changes in `prototypes/src/`.
+</Warning>
+
+## Setting up the environment
+
+<Steps>
+  <Step title="Install Xcode">
+    Install Xcode from the Mac App Store and open it at least once to accept the license agreement and install the command-line tools. Ensure you have an active iPhone developer account configured under **Xcode → Preferences → Accounts**.
+  </Step>
+
+  <Step title="Clone the HumanAPI repository">
+    Clone the HumanAPI repository to your local machine:
+
+    ```bash
+    git clone https://github.com/nonken/humanapi.git
+    cd humanapi
+    ```
+  </Step>
+
+  <Step title="Clone PhoneGap with submodules">
+    Clone the PhoneGap repository into `prototypes/src/phonegap` and check out all submodules. HumanAPI's build script expects PhoneGap to be present at that path.
+
+    ```bash
+    cd prototypes/src
+    git clone git://github.com/phonegap/phonegap.git
+    cd phonegap
+    git submodule update --init --recursive
+    ```
+
+    Follow all setup steps in the PhoneGap `README` and the platform-specific `iphone/README` before continuing.
+  </Step>
+
+  <Step title="Install BTstack on your device">
+    BTstack must be installed on the iOS device you intend to use for testing. Refer to the BTstack documentation for installation instructions. Once installed, BTstack takes over low-level Bluetooth access from the operating system.
+
+    <Warning>
+      BTstack requires you to turn off standard Bluetooth in iOS System Settings before launching your app. If Bluetooth is still on, BTstack will fail to initialise with: `HCI Init failed - make sure you have turned off Bluetooth in the System Settings`.
+    </Warning>
+  </Step>
+
+  <Step title="Verify the build toolchain">
+    From the `prototypes/build/` directory, confirm that `make` can find the build script:
+
+    ```bash
+    cd prototypes/build
+    make ecg
+    ```
+
+    A successful run creates a new Xcode project under `prototypes/dev/ecg/iphone/`. Open that project in Xcode to deploy it to your device.
+  </Step>
+</Steps>
+
+<Note>
+The `prototypes/dev/` folder is regenerated each time you run `make`. Treat it as a build artefact, not a working directory.
+</Note>

@@ -1,0 +1,135 @@
+---
+title: "HumanAPI prototypes repository directory structure"
+description: "Overview of the HumanAPI repository: source files in src/, generated projects in dev/, build scripts, the www symlink pattern, and the Bluetooth plugin."
+---
+
+The HumanAPI repository separates source files, generated Xcode projects, and build scripts into three distinct directories under `prototypes/`. You always edit source files in `prototypes/src/` — the build system copies or symlinks everything else into place under `prototypes/dev/`. Running `make clean` removes the entire `dev/` tree without touching `src/`, so your work is never at risk from a clean build.
+
+## Repository layout
+
+```
+humanapi/
+├── prototypes/
+│   ├── build/              # Build scripts
+│   │   ├── Makefile
+│   │   └── build_phonegap.sh
+│   ├── src/                # All source files (never deleted by make clean)
+│   │   ├── phonegap/       # PhoneGap iOS template project
+│   │   ├── phonegap_plugins/
+│   │   │   ├── Bluetooth.h
+│   │   │   ├── Bluetooth.m
+│   │   │   ├── BluetoothDelegate.h
+│   │   │   ├── BluetoothDelegate.m
+│   │   │   ├── btstack/    # BTstack headers
+│   │   │   ├── libBTstack.dylib
+│   │   │   └── README.rst
+│   │   ├── ecg/
+│   │   │   ├── assets/
+│   │   │   ├── icons/
+│   │   │   │   ├── Default.png
+│   │   │   │   └── icon.png
+│   │   │   └── www/
+│   │   │       ├── index.html
+│   │   │       ├── phonegap.js
+│   │   │       ├── css/
+│   │   │       │   └── layout.css
+│   │   │       ├── img/
+│   │   │       └── js/
+│   │   │           ├── base.js
+│   │   │           ├── bluetooth.js
+│   │   │           └── _mock.js
+│   │   ├── fridgeaid/      # Same structure as ecg/
+│   │   ├── speedometer/    # Same structure as ecg/
+│   │   └── tempinfo/       # Same structure as ecg/
+│   └── dev/                # Generated PhoneGap projects (make clean deletes this)
+│       ├── ecg/
+│       │   └── iphone/
+│       │       ├── www -> ../../../src/ecg/www/   # symlink
+│       │       ├── Plugins/                       # copied from phonegap_plugins/
+│       │       ├── Default.png
+│       │       └── icon.png
+│       ├── fridgeaid/
+│       ├── speedometer/
+│       └── tempinfo/
+└── README.rst
+```
+
+## `prototypes/src/` — source files
+
+This directory contains everything you write by hand. The build system reads from it but never writes to it. It contains:
+
+- **`phonegap/`** — the PhoneGap iOS template project used as the base for every generated project. Its placeholder strings `___PROJECTNAME___` and `___PROJECTNAMEASIDENTIFIER___` are replaced with the prototype name at build time.
+- **`phonegap_plugins/`** — the Bluetooth plugin source (see below).
+- **`ecg/`, `fridgeaid/`, `speedometer/`, `tempinfo/`** — one directory per prototype, each containing a `www/` directory with the web application, an `icons/` directory with `Default.png` and `icon.png`, and an `assets/` directory for design files.
+
+## `prototypes/dev/` — generated projects
+
+The `dev/` directory is created and populated by `build_phonegap.sh` when you run a make target. You open the Xcode project from here. Do not edit files in `dev/` directly.
+
+<Warning>
+  `make clean` runs `rm -Rf ../dev/*` and removes every subdirectory of `dev/`. Run `make all` or the individual prototype target to regenerate.
+</Warning>
+
+## `prototypes/build/` — build scripts
+
+Contains the `Makefile` and `build_phonegap.sh`. You run all build commands from this directory:
+
+```bash
+cd prototypes/build
+make ecg         # build one prototype
+make all         # build all four prototypes
+make clean       # delete all generated projects
+```
+
+See the [Makefile reference](/reference/makefile) for full target documentation.
+
+## `prototypes/src/phonegap_plugins/` — Bluetooth plugin source
+
+This directory holds the Objective-C Bluetooth plugin that bridges BTstack into PhoneGap:
+
+| File | Purpose |
+|------|---------|
+| `Bluetooth.h` | Plugin class interface, inherits `PhoneGapCommand` |
+| `Bluetooth.m` | Plugin implementation: RFCOMM constants, `packet_handler`, helper functions, `initBlueTooth:`, `evaluateWevView` |
+| `BluetoothDelegate.h` | Static web view holder interface |
+| `BluetoothDelegate.m` | Static web view holder implementation |
+| `btstack/` | BTstack header files |
+| `libBTstack.dylib` | BTstack dynamic library |
+
+`build_phonegap.sh` copies this entire directory to `dev/$NAME/iphone/Plugins/` during the build. If you change plugin source files, re-run the make target for the affected prototype to push the updated copies into `dev/`.
+
+## `www/` directory structure
+
+Each prototype's `www/` directory follows this layout:
+
+```
+www/
+├── index.html      # Application entry point
+├── phonegap.js     # PhoneGap JavaScript bridge
+├── css/
+│   └── layout.css  # Application styles
+├── img/            # Image assets (PNG)
+└── js/
+    ├── base.js     # Application bootstrap and Dojo configuration
+    ├── bluetooth.js # humanapi.ceg.bluetooth Dojo module
+    └── _mock.js    # Mock data for development without hardware
+```
+
+## The symlink pattern
+
+The key design decision in the build system is the `www/` symlink:
+
+```bash
+rm -Rf "$DEV_DIR/$NAME/iphone/www/"
+ln -s "$SOURCE_DIR/$NAME/www/" $DEV_DIR/$NAME/iphone/www
+```
+
+Instead of copying `www/` into the Xcode project, `build_phonegap.sh` replaces it with a symbolic link pointing back to `src/$NAME/www/`. This means:
+
+- You edit HTML, CSS, and JavaScript files in `src/` and changes are immediately visible in the Xcode project.
+- You never need to rebuild after changing web assets.
+- `make clean` removes the symlink along with the rest of `dev/`, but the actual source files in `src/` are untouched.
+
+<Tip>
+  The symlink approach means the iOS Simulator and device always run the latest version of your web code. You only need to rebuild the Xcode project when you change native code in `phonegap_plugins/`.
+</Tip>
